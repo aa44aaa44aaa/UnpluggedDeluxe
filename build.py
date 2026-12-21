@@ -20,6 +20,9 @@ def find_pspdev() -> Path:
     candidates = []
     if env:
         candidates.append(Path(env))
+    which_gcc = shutil.which("psp-gcc")
+    if which_gcc:
+        candidates.append(Path(which_gcc).resolve().parent.parent)
     candidates.extend([
         Path.home() / "pspdev",
         Path("/usr/local/pspdev"),
