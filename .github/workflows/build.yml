@@ -1,4 +1,4 @@
-name: Build PSP & PPSSPP Plugins
+name: Build & Release PSP / PPSSPP Plugins
 
 on:
   push:
@@ -38,7 +38,7 @@ jobs:
           python3 build.py
           ls -la build/ dist/
 
-      - name: Upload PSP & PPSSPP release packages
+      - name: Upload PSP & PPSSPP workflow artifacts
         uses: actions/upload-artifact@v4
         with:
           name: UnpluggedDeluxe-packages
@@ -48,10 +48,30 @@ jobs:
             build/UnpluggedDeluxe.prx
             build/UDBootstrap.prx
 
-      - name: Attach packages to GitHub Release (on tag)
+      - name: Publish Versioned GitHub Release (on tag v*)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          generate_release_notes: true
+          make_latest: true
+          files: |
+            dist/PSP-UnpluggedDeluxe.zip
+            dist/PPSSPP-UnpluggedDeluxe.zip
+
+      - name: Update Rolling Pre-Release (on push to main)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-main
+          target_commitish: main
+          name: "Latest Build (main)"
+          body: |
+            Automated build generated from `main` (commit `${{ github.sha }}`).
+
+            - **PSP (ARK-4 / PRO-C / LME / Adrenaline):** download `PSP-UnpluggedDeluxe.zip`
+            - **PPSSPP:** download `PPSSPP-UnpluggedDeluxe.zip`
+          prerelease: true
+          make_latest: false
           files: |
             dist/PSP-UnpluggedDeluxe.zip
             dist/PPSSPP-UnpluggedDeluxe.zip
