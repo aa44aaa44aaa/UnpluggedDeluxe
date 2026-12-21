@@ -1,4 +1,9 @@
 build/
+dist/
 *.o
 *.prx
 *.elf
+*.log
+__pycache__/
+*.pyc
+.DS_Store

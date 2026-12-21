@@ -1,19 +1,21 @@
 #include <pspsdk.h>
 #include <pspuser.h>
 #include <pspctrl.h>
-#include <systemctrl.h>
 #include <stdio.h>
 #include <ctype.h>
 #include <string.h>
 
 #include "rbu/song_info.h"
 #include "rbu/game_mem.h"
+#include "rbu/game_profile.h"
 #include "custom/custom_song.h"
 #include "custom/custom_man.h"
 #include "custom/custom_loader.h"
 #include "allocation/bump_alloc.h"
 #include "allocation/pspmalloc.h"
 #include "common.h"
+#include "config.h"
+#include "log.h"
 #include "utils.h"
 
 // Define the name of the game's main module here
@@ -22,292 +24,615 @@
 // This is the name of this module that will be presented to the PSP OS.
 #define MODULE_NAME "UnpluggedDeluxe"
 
-#define MODULE_VERSION_MAJOR 1
-#define MODULE_VERSION_MINOR 0
+#define MODULE_VERSION_MAJOR 2
+#define MODULE_VERSION_MINOR 1
 
 PSP_MODULE_INFO(MODULE_NAME, 0, MODULE_VERSION_MAJOR, MODULE_VERSION_MINOR);
-PSP_HEAP_SIZE_MAX();
+// CRITICAL: Never let newlib reserve user RAM in a game plugin!
+// PSP_HEAP_SIZE_MAX() in upstream starved Rock Band Unplugged on 24MB user RAM.
+PSP_HEAP_SIZE_KB(0);
 
-// Start of PPSSPP Boilerplate //
-
-// Forward-declare initialization function
-int main_init();
-
-int bPPSSPP = 0;
-
-// Imports
+// Imports from src/imports.S & src/hook_game_init.S
 extern void sceKernelDcacheWritebackInvalidateAll(void);
 extern void sceKernelIcacheInvalidateAll(void);
 extern void h_game_init(void);
 
+static int bPPSSPP = 0;
+static volatile int g_running = 1;
+static SceUID g_end_song_thid = -1;
 
-//
-// CheckModules
-// Executes only once on startup
-// This works both on a real PSP and PPSSPP, but we limit this to PPSSPP because kuKernelFindModuleByName is better
-//
-static void CheckModules()
-{
-  SceUID modules[10];
-  int count = 0;
-  int bFoundMainModule = 0;
-  int bFoundInternalModule = 0;
-  if (sceKernelGetModuleIdList(modules, sizeof(modules), &count) >= 0)
-  {
-      int i;
-      SceKernelModuleInfo info;
-      for (i = 0; i < count; ++i)
-      {
-          info.size = sizeof(SceKernelModuleInfo);
-          if (sceKernelQueryModuleInfo(modules[i], &info) < 0)
-          {
-              continue;
-          }
-          if (strcmp(info.name, MODULE_NAME_INTERNAL) == 0)
-          {
-              bFoundMainModule = 1;
-          }
-          else if (strcmp(info.name, MODULE_NAME) == 0)
-          {
-              bFoundInternalModule = 1;
-          }
-  }
-}
+static char g_plugin_dir[MAX_FILE_PATH_LEN] __attribute__((aligned(4)));
+static char g_game_id[16] __attribute__((aligned(4)));
+static UDConfig g_config __attribute__((aligned(4)));
+static GameProfile g_profile __attribute__((aligned(4)));
 
-  if (bFoundInternalModule)
-  {
-      if (bFoundMainModule)
-      {
-          main_init();
-      }
-  }
-  return;
-}
-
-//
-// CheckModulesPSP
-// Executes only once on startup
-// Works only on PSP CFW
-//
-void CheckModulesPSP() {
-  main_init();
-}
-
-
-int module_start(SceSize argc, void* argp) {
-  if (sceIoDevctl("kemulator:", 0x00000003, NULL, 0, NULL, 0) == 0) { 
-    bPPSSPP = 1;
-  }
-  
-  if (bPPSSPP) {
-    CheckModules();
-  } else {
-    CheckModulesPSP();
-  }
-
-  return 0;
-}
-
-int module_stop (SceSize args, void *argp){
-  return 0;
-}
-
-// End of PPSSPP Boilerplate code //
-
-static char last_file[256] __attribute__((aligned(4))); // Path of last opened .ATM file
-static void *fixed_heap __attribute__((aligned(4))); // Fixed heap for custom songs
+static char last_file[MAX_FILE_PATH_LEN] __attribute__((aligned(4)));
+static void *fixed_heap __attribute__((aligned(4))) = NULL;
+static size_t fixed_heap_size = 0;
 static BumpAllocator allocator __attribute__((aligned(4)));
 static CustomManager custom_man __attribute__((aligned(4)));
 
-int inject_custom(int unk, int start_track){
-  char custom_name[MAX_CUSTOM_LEN]; // Name of custom extracted from file path
-  char custom_path[MAX_FILE_PATH_LEN]; // File path of custom
+static int main_init(void);
 
-  // The last file should be the custom.ATM file path at this point
-  if (extract_custom_name(last_file, custom_name)){
+static void *ensure_custom_heap(size_t needed_bytes) {
+  size_t max_cfg_bytes = (size_t)g_config.heap_size_kb * 1024U;
+  if (max_cfg_bytes < 0x20000U) max_cfg_bytes = 0x20000U;
+  if (needed_bytes < 0x20000U) needed_bytes = 0x20000U;
+  if (needed_bytes > max_cfg_bytes) needed_bytes = max_cfg_bytes;
+
+  // Align up to 4 KB
+  needed_bytes = (needed_bytes + 0xFFFU) & ~0xFFFU;
+
+  if (fixed_heap && fixed_heap_size >= needed_bytes) {
+    return fixed_heap;
+  }
+
+  if (fixed_heap) {
+    psp_free(fixed_heap);
+    fixed_heap = NULL;
+    fixed_heap_size = 0;
+  }
+
+  fixed_heap = psp_malloc(needed_bytes);
+  if (fixed_heap) {
+    fixed_heap_size = needed_bytes;
+    ud_log("Allocated custom heap: %u KB @ 0x%08X",
+           (unsigned int)(needed_bytes / 1024U), (unsigned int)fixed_heap);
+    return fixed_heap;
+  }
+
+  // Fallback: try smaller allocation if user RAM is tight
+  size_t fallback_bytes = (needed_bytes > 0x30000U) ? 0x30000U : 0x18000U;
+  fixed_heap = psp_malloc(fallback_bytes);
+  if (fixed_heap) {
+    fixed_heap_size = fallback_bytes;
+    ud_log("Allocated fallback custom heap: %u KB @ 0x%08X",
+           (unsigned int)(fallback_bytes / 1024U), (unsigned int)fixed_heap);
+    return fixed_heap;
+  }
+
+  ud_log("ERROR: Out of user RAM allocating custom heap (needed=%u KB, max_free=%u KB)",
+         (unsigned int)(needed_bytes / 1024U),
+         (unsigned int)(sceKernelMaxFreeMemSize() / 1024U));
+  return NULL;
+}
+
+int inject_custom(int unk, int start_track) {
+  (void)unk;
+
+  char custom_name[MAX_CUSTOM_LEN];
+  char custom_path[MAX_FILE_PATH_LEN];
+
+  // The last file opened should be the custom .ATM file path at this point
+  if (extract_custom_name(last_file, custom_name)) {
     return start_track;
   }
 
-  // Find custom from name to get initial track
   CustomSong *custom = get_custom(&custom_man, custom_name);
-
-  if (!custom){
+  if (!custom) {
     return start_track;
   }
 
-  // Make sure custom name is uppercase
   to_upper_str(custom_name);
-
   if (create_custom_path(custom_name, custom_path)) {
     return start_track;
   }
 
-  if (start_custom_load(custom_path) < 0){
+  if (start_custom_load(custom_path) < 0) {
     return start_track;
   }
 
-  bump_alloc_init(&allocator, fixed_heap, 0x80000 - 8);
+  // Dynamically ensure heap based on .rbu file size + overhead for gem_infos
+  size_t rbu_size = get_custom_file_size();
+  size_t needed = (rbu_size > 0) ? (rbu_size + 0x18000U) : ((size_t)g_config.heap_size_kb * 1024U);
+  void *heap = ensure_custom_heap(needed);
+  if (!heap) {
+    end_custom_load();
+    return start_track;
+  }
 
-  // TODO: IO Error handling
-  load_tempo_map(&allocator);
-  load_beat_map(&allocator);
-  load_measure_map(&allocator);
+  bump_alloc_init(&allocator, heap, fixed_heap_size - 8);
 
+  if (load_tempo_map(&allocator, &g_profile) < 0 ||
+      load_beat_map(&allocator, &g_profile) < 0 ||
+      load_measure_map(&allocator, &g_profile) < 0) {
+    ud_log("ERROR: Failed loading tempo/beat/measure maps for '%s'", custom_name);
+    end_custom_load();
+    return start_track;
+  }
 
-  uint32_t difficulty = **((uint32_t **)0x096e9b54);
-  set_load_difficulty(difficulty);
+  uint32_t difficulty = 0;
+  if (IS_VALID_USER_PTR(g_profile.difficulty_ptr_addr)) {
+    uint32_t **diff_ptr = (uint32_t **)(g_profile.difficulty_ptr_addr);
+    if (IS_VALID_USER_PTR(*diff_ptr)) {
+      difficulty = **diff_ptr;
+    }
+  }
+  if (difficulty > 3) {
+    difficulty = 3;
+  }
 
-  load_gems(&allocator, difficulty);
-  load_bars(&allocator);
-  load_solos(&allocator);
+  if (set_load_difficulty(difficulty) < 0 ||
+      load_gems(&allocator, &g_profile, difficulty) < 0 ||
+      load_bars(&allocator, &g_profile) < 0) {
+    ud_log("ERROR: Failed loading gems/bars for '%s' (diff=%u)", custom_name, (unsigned int)difficulty);
+    end_custom_load();
+    return start_track;
+  }
+
+  load_solos(&allocator, &g_profile);
   end_custom_load();
-  
+
   const int initial_track = custom->initial_track;
-  _sw(initial_track, INITIAL_TRACK1_ADDR);
-  _sw(initial_track, CURRENT_TRACK_ADDR);
+  if (IS_VALID_USER_PTR(g_profile.initial_track1_addr)) {
+    _sw((uint32_t)initial_track, g_profile.initial_track1_addr);
+  }
+  if (IS_VALID_USER_PTR(g_profile.current_track_addr)) {
+    _sw((uint32_t)initial_track, g_profile.current_track_addr);
+  }
+
+  ud_log("Injected custom '%s' (diff=%u, track=%d, heap_used=%u/%u B)",
+         custom->display_name, (unsigned int)difficulty, initial_track,
+         (unsigned int)allocator.offset, (unsigned int)allocator.size);
+  log_last_chart_stats();
 
   return initial_track;
 }
 
-
-/*
-* np_loader_mod does not provide patches to this user module,
-* so simply calling sceIoOpenAsync will not suffice here.
-* Instead, we extract the game's patched version of sceIoOpenAsync
-* and call that here.
-*/
-static int (*npdrm_sceIoOpenAsync)(const char *filename, int flags, int mode);
-static int snoop_open_async(const char *filename, int flags, int mode){
-  strncpy(last_file, filename, MAX_FILE_PATH_LEN);
-  last_file[MAX_FILE_PATH_LEN - 1] = '\0';
-  return npdrm_sceIoOpenAsync(filename, flags, mode);
+static int ends_with_ci(const char *str, const char *suffix) {
+  if (!str || !suffix) return 0;
+  size_t slen = strlen(str);
+  size_t xlen = strlen(suffix);
+  if (xlen > slen) return 0;
+  return stricmp_fixed(str + slen - xlen, suffix, xlen) == 0;
 }
 
-static int (*verify_files)(uint32_t *param_1,uint32_t *param_2);
-static int h_verify_files(uint32_t *param_1,uint32_t *param_2){
-  static int orig_count = -1;
-  static int orig_text_count = -1;
+static int file_exists_stat(const char *path) {
+  SceIoStat st;
+  return (path && path[0] != '\0' && sceIoGetstat(path, &st) >= 0) ? 1 : 0;
+}
 
-  // Save original song and dictionary counts once
-  if (orig_count == -1){
-    orig_count = _lw(SONG_COUNT1_ADDR);
-    orig_text_count = _lw(ENGLISH_DICT_COUNT_ADDR);
+/*
+ * nploader_mod / ARK NoDRM does not provide patches to this user module,
+ * so calling sceIoOpenAsync directly won't decrypt DLC. Instead we call the
+ * game's patched sceIoOpenAsync target saved at hook install time.
+ */
+static int (*npdrm_sceIoOpenAsync)(const char *filename, int flags, int mode) = NULL;
+static int snoop_open_async(const char *filename, int flags, int mode) {
+  static char fallback_preview[MAX_FILE_PATH_LEN];
+  const char *open_path = filename;
+
+  if (filename) {
+    strncpy(last_file, filename, MAX_FILE_PATH_LEN - 1);
+    last_file[MAX_FILE_PATH_LEN - 1] = '\0';
+
+    char custom_name[MAX_CUSTOM_LEN];
+    if (extract_custom_name(last_file, custom_name) == 0) {
+      if (ends_with_ci(filename, "_PREVIEW.AT3") && !file_exists_stat(filename)) {
+        // Missing custom preview causes song-select freeze; fall back to template preview if available
+        char dir_buf[MAX_FILE_PATH_LEN];
+        extract_dir_from_path(filename, dir_buf, sizeof(dir_buf));
+        fallback_preview[0] = '\0';
+
+        if (dir_buf[0] != '\0' && strlen(dir_buf) + 32 < sizeof(fallback_preview)) {
+          strcpy(fallback_preview, dir_buf);
+          strcat(fallback_preview, "CONSTANTMOTION_PREVIEW.AT3");
+          if (file_exists_stat(fallback_preview)) {
+            open_path = fallback_preview;
+          }
+        }
+
+        if (open_path == filename) {
+          const char *dlc_dir = get_dlc_directory();
+          if (dlc_dir && strlen(dlc_dir) + 48 < sizeof(fallback_preview)) {
+            strcpy(fallback_preview, dlc_dir);
+            strcat(fallback_preview, "CONSTANTMOTION/CONSTANTMOTION_PREVIEW.AT3");
+            if (file_exists_stat(fallback_preview)) {
+              open_path = fallback_preview;
+            }
+          }
+        }
+
+        if (open_path != filename) {
+          ud_log("Preview missing ('%s') -> using fallback '%s'", filename, open_path);
+        } else {
+          ud_log("WARNING: Preview missing ('%s') and no fallback found", filename);
+        }
+      } else if (ends_with_ci(filename, ".ATM")) {
+        ud_log("Opening custom ATM: %s", filename);
+      }
+    }
+  }
+  return npdrm_sceIoOpenAsync(open_path, flags, mode);
+}
+
+static int is_printable_cstr(uint32_t addr, int max_check) {
+  if (!IS_VALID_USER_PTR(addr)) return 0;
+  const unsigned char *s = (const unsigned char *)addr;
+  int len = 0;
+  while (len < max_check && s[len] != '\0') {
+    unsigned char c = s[len];
+    if (c < 0x20 && c != '\n' && c != '\r' && c != '\t') return 0;
+    len++;
+  }
+  return (len > 0 && len < max_check);
+}
+
+static int looks_like_music_dict_table(uint32_t table_ptr) {
+  if (!IS_VALID_USER_PTR(table_ptr) ||
+      table_ptr > (PSP_USER_MEM_END - 32U) ||
+      (table_ptr & 3U) != 0) {
+    return 0;
+  }
+  uint32_t *entries = (uint32_t *)table_ptr;
+  for (int k = 0; k <= 4; k++) {
+    uint32_t p0 = entries[k];
+    uint32_t p1 = entries[k + 1];
+    if (!IS_VALID_USER_PTR(p0) || !IS_VALID_USER_PTR(p1)) {
+      continue;
+    }
+    const char *s0 = (const char *)p0;
+    const char *s1 = (const char *)p1;
+    // All 5 languages (EN/FR/GE/IT/SP) keep "3's & 7's" followed by "Queens of the Stone Age"
+    if (strncmp(s0, "3's & 7's", 9) == 0 &&
+        strncmp(s1, "Queens of the Stone Age", 23) == 0) {
+      return 1;
+    }
+    // Secondary check: language header string followed by valid printable song strings
+    if ((strncmp(s0, "Spanish", 7) == 0 ||
+         strncmp(s0, "French", 6) == 0 ||
+         strncmp(s0, "German", 6) == 0 ||
+         strncmp(s0, "Italian", 7) == 0 ||
+         strncmp(s0, "English", 7) == 0) &&
+        is_printable_cstr(p1, 64) &&
+        is_printable_cstr(entries[k + 2], 64)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static uint32_t scan_dict_slot_range(uint32_t start_addr, uint32_t end_addr, uint32_t skip_addr) {
+  if (start_addr < PSP_USER_MEM_START) start_addr = PSP_USER_MEM_START;
+  if (end_addr > PSP_USER_MEM_END - 4) end_addr = PSP_USER_MEM_END - 4;
+  start_addr &= ~3U;
+
+  for (uint32_t addr = start_addr; addr <= end_addr; addr += 4) {
+    if (addr == skip_addr) continue;
+    uint32_t ptr = *(volatile uint32_t *)addr;
+    if (looks_like_music_dict_table(ptr)) {
+      return addr;
+    }
+  }
+  return 0;
+}
+
+static uint32_t resolve_active_dict_slot(void) {
+  // Fast path: default English slot is valid
+  if (IS_VALID_USER_PTR(g_profile.dict_addr)) {
+    uint32_t def_ptr = *(volatile uint32_t *)(g_profile.dict_addr);
+    if (IS_VALID_USER_PTR(def_ptr)) {
+      return g_profile.dict_addr;
+    }
   }
 
-  SongInfo *song_info = (SongInfo *)(SONG_INFO_LAST_ADDR);
-  uint8_t ***dictionary = (uint8_t ***)(ENGLISH_DICT_ADDR);
+  // Non-English language active (e.g., Spanish/French/German/Italian):
+  // scan nearby dictionary table slots first, then widen if needed.
+  uint32_t slot = scan_dict_slot_range(
+      g_profile.dict_addr - 0x80U, g_profile.dict_addr + 0x100U, g_profile.dict_count_addr);
+  if (slot) return slot;
+
+  slot = scan_dict_slot_range(
+      g_profile.dict_addr - 0x1000U, g_profile.dict_addr + 0x1000U, g_profile.dict_count_addr);
+  if (slot) return slot;
+
+  slot = scan_dict_slot_range(0x08B50000U, 0x08B70000U, g_profile.dict_count_addr);
+  return slot;
+}
+
+static int (*verify_files)(uint32_t *param_1, uint32_t *param_2) = NULL;
+static int h_verify_files(uint32_t *param_1, uint32_t *param_2) {
+  static int orig_count = -1;
+  static int orig_text_count = -1;
+  static uint32_t active_dict_slot = 0;
+  static int dict_logged = 0;
+  static int dict_warned = 0;
+
+  if (orig_count == -1) {
+    orig_count = (int)_lw(g_profile.song_count1_addr);
+    orig_text_count = (int)_lw(g_profile.dict_count_addr);
+    ud_log("h_verify_files: orig_songs=%d orig_dict=%d customs=%u (free=%u KB)",
+           orig_count, orig_text_count, (unsigned int)custom_man.custom_count,
+           (unsigned int)(sceKernelMaxFreeMemSize() / 1024U));
+
+    if (g_config.debug_dump) {
+      ud_log_hex_words("DICT_AREA", g_profile.dict_addr - 0x10, 48);
+    }
+  }
+
   const uint32_t custom_count = custom_man.custom_count;
-  for (uint32_t i = 0; i < custom_count; i++){
+  if (custom_count == 0) {
+    return verify_files(param_1, param_2);
+  }
+
+  // Re-validate cached slot or resolve active dictionary (supports EN/FR/GE/IT/SP)
+  if (!IS_VALID_USER_PTR(active_dict_slot) ||
+      !IS_VALID_USER_PTR(*(volatile uint32_t *)active_dict_slot)) {
+    active_dict_slot = resolve_active_dict_slot();
+  }
+
+  if (!IS_VALID_USER_PTR(active_dict_slot) ||
+      !IS_VALID_USER_PTR(*(volatile uint32_t *)active_dict_slot)) {
+    if (!dict_warned) {
+      dict_warned = 1;
+      ud_log("WARNING: Could not locate active dictionary pointer near 0x%08X (default=0x%08X); skipping custom injection",
+             (unsigned int)g_profile.dict_addr,
+             IS_VALID_USER_PTR(g_profile.dict_addr)
+                 ? (unsigned int)(*(volatile uint32_t *)(g_profile.dict_addr))
+                 : 0U);
+      ud_log_hex_words("DICT_AREA", g_profile.dict_addr - 0x10, 48);
+    }
+    return verify_files(param_1, param_2);
+  }
+
+  uint8_t ***dictionary = (uint8_t ***)(active_dict_slot);
+  if (!dict_logged) {
+    dict_logged = 1;
+    uint32_t table_ptr = (uint32_t)(*dictionary);
+    uint32_t *e = (uint32_t *)table_ptr;
+    const char *s0 = is_printable_cstr(e[0], 48) ? (const char *)e[0] : "?";
+    const char *s1 = is_printable_cstr(e[1], 48) ? (const char *)e[1] : "?";
+    ud_log("Active dictionary resolved @ 0x%08X -> 0x%08X (s0='%s', s1='%s')",
+           (unsigned int)active_dict_slot, (unsigned int)table_ptr, s0, s1);
+  }
+
+  SongInfo *song_info = (SongInfo *)(g_profile.song_info_last_addr);
+  for (uint32_t i = 0; i < custom_count; i++) {
     // Copy previous DLC song into next SongInfo slot
-    memcpy(song_info + 1, song_info, 0x114);
+    memcpy(song_info + 1, song_info, sizeof(SongInfo));
     song_info += 1;
 
-    const uint32_t dict_offset = 2 * i; 
-    const uint32_t dict_idx = orig_text_count + dict_offset;
+    const uint32_t dict_offset = 2 * i;
+    const uint32_t dict_idx = (uint32_t)orig_text_count + dict_offset;
     CustomSong *custom = &custom_man.customs[i];
 
-    _sw(orig_text_count + custom_count * 2 + 1, ENGLISH_DICT_COUNT_ADDR);
-    *((uint8_t**)*dictionary + dict_idx) = custom->display_name;
-    *((uint8_t**)*dictionary + dict_idx + 1) = custom->artist_name; 
+    *((uint8_t **)(*dictionary) + dict_idx) = (uint8_t *)custom->display_name;
+    *((uint8_t **)(*dictionary) + dict_idx + 1) = (uint8_t *)custom->artist_name;
 
-    // No clue how the IDs work, some values will not let the song be displayed.
-    // This value range seems to suffice.
-    song_info->id = 0x0000ffff | (i << 16);
+    song_info->id = (int)(0x0000FFFFU | (i << 16));
     song_info->internal_name_1 = custom->name_internal;
     song_info->internal_name_2 = custom->name_internal;
-    song_info->song_title_id = dict_idx;
-    song_info->artist_id = dict_idx + 1;
-    song_info->difficulty_id = ENGLISH_DIFF_OFFSET + custom->difficulty;
-    song_info->genre_id = ENGLISH_GENRE_OFFSET + custom->genre;
-    song_info->era_id = ENGLISH_ERA_OFFSET + custom->era;
+    song_info->song_title_id = (int)dict_idx;
+    song_info->artist_id = (int)(dict_idx + 1);
+    song_info->difficulty_id = (int)(g_profile.diff_offset + (uint32_t)custom->difficulty);
+    song_info->genre_id = (int)(g_profile.genre_offset + (uint32_t)custom->genre);
+    song_info->era_id = (int)(g_profile.era_offset + (uint32_t)custom->era);
 
     TrackDifficulties track_diffs = custom->track_diffs;
-
     song_info->drum_diff = track_diffs.drum_diff;
     song_info->guitar_diff = track_diffs.guitar_diff;
     song_info->bass_diff = track_diffs.bass_diff;
     song_info->vocal_diff = track_diffs.vocal_diff;
     song_info->band_diff = track_diffs.band_diff;
-  
-    // We add an extra 1 here so the game reads an invalid song into memory.
-    // Reading the invalid song allows for custom songs to be indexed properly.
-    // I dont know why this is the case, but customs dont work otherwise.
-    _sw(orig_count + custom_count + 1, SONG_COUNT1_ADDR);
-    _sw(orig_count + custom_count + 1, SONG_COUNT2_ADDR);
-
-    //08b5d010 Ptr to english strings
   }
+
+  _sw((uint32_t)orig_text_count + custom_count * 2 + 1, g_profile.dict_count_addr);
+  // Add extra +1 so the game indexes custom songs properly
+  _sw((uint32_t)orig_count + custom_count + 1, g_profile.song_count1_addr);
+  _sw((uint32_t)orig_count + custom_count + 1, g_profile.song_count2_addr);
+
   return verify_files(param_1, param_2);
 }
 
-static uint32_t last_tick;
-static void check_song_end(int argc, void *argv){
-  uint32_t *game_obj_ptr = (uint32_t *)(0x08b7d5a8);
+static int check_song_end(SceSize args, void *argp) {
+  (void)args;
+  (void)argp;
 
-  while (1){
-    sceKernelDelayThread(5000000);
+  uint32_t *game_obj_ptr = (uint32_t *)(g_profile.game_obj_ptr_addr);
+  int last_tick = -1;
+  int stalled_secs = 0;
 
-    if (!(*game_obj_ptr)){
+  while (g_running) {
+    sceKernelDelayThread(1000000); // 1 second tick so module_stop exits promptly
+
+    if (!g_running) {
+      break;
+    }
+
+    uint32_t game_obj = *game_obj_ptr;
+    if (!IS_VALID_USER_PTR(game_obj)) {
+      last_tick = -1;
+      stalled_secs = 0;
       continue;
     }
 
-    float * ticks_ptr = (float *)(*game_obj_ptr + 0x658);
+    float *ticks_ptr = (float *)(game_obj + 0x658);
     int tick = (int)(*ticks_ptr);
-    
-    if (tick <= 0 ){
+
+    if (tick <= 0) {
       last_tick = tick;
+      stalled_secs = 0;
       continue;
     }
 
-    if (!(*(uint32_t *)(0x08B4E3B8))){
+    if (!(*(volatile uint32_t *)(g_profile.song_active_flag_addr))) {
+      stalled_secs = 0;
       continue;
     }
 
-    // We have finished our song (hopefully), now we have to force end the track
-    if (last_tick == tick){
-      *(uint32_t *)(0x08B7D58C) = 1;
+    if (last_tick == tick) {
+      stalled_secs++;
+      if (stalled_secs >= 5) {
+        *(volatile uint32_t *)(g_profile.force_end_flag_addr) = 1;
+        stalled_secs = 0;
+      }
+    } else {
+      stalled_secs = 0;
     }
 
     last_tick = tick;
   }
 
+  return 0;
 }
 
-int main_init() {
-  sceKernelPrintf("Unplugged Deluxe started\n");
+static int main_init(void) {
+  config_load(g_plugin_dir, &g_config);
+  ud_log_init(g_plugin_dir, g_config.enable_log);
 
-  sceKernelPrintf("Patching functions\n");
-  // Get address of np_loader_mod patched sceIoOpenAsync
-  npdrm_sceIoOpenAsync = (int (*)(const char *, int, int))(
-      JUMP_TARGET(*(uint32_t *)(JAL_OPEN_ASYNC))
-  );
+  ud_log("=== Unplugged Deluxe %s (%s) ===",
+         UD_VERSION_STR, bPPSSPP ? "PPSSPP" : "PSP Hardware");
+  ud_log("Plugin dir: %s", g_plugin_dir);
 
-  _sw(MAKE_CALL(&snoop_open_async), JAL_OPEN_ASYNC);
-  _sw(MAKE_JUMP(&h_game_init), J_INIT_GAME);
+  SceSize total_free = sceKernelTotalFreeMemSize();
+  SceSize max_free = sceKernelMaxFreeMemSize();
+  ud_log("User RAM free: total=%u KB, max_block=%u KB",
+         (unsigned int)(total_free / 1024U),
+         (unsigned int)(max_free / 1024U));
 
-  // Disable file-size validation for ATM files
-  _sw(FILE_SIZE_PATCH_INSTR, FILE_SIZE_CHECK_ADDR);
-  
-  // Disable hash check for ATM on song load
-  _sw(0, HASH_CHECK_ADDR);
+  detect_game_id(g_game_id, sizeof(g_game_id));
+  ud_log("Detected Game ID: %s", g_game_id);
 
-  verify_files = (int (*)(uint32_t *,uint32_t *))(VERIFY_FILES_FUNC);
-  _sw(MAKE_CALL(&h_verify_files), JAL_VERIFY_FILES);
+  init_dlc_directory(g_plugin_dir, g_game_id, g_config.custom_dir);
 
-  sceKernelDcacheWritebackAll();
-  sceKernelIcacheInvalidateAll();
-
-  sceKernelPrintf("Discovering custom songs\n");
-  init_custom_manager(&custom_man);
-  discover_customs(&custom_man);
-  
-  int thid = sceKernelCreateThread("end_song_thrd", check_song_end, 64, 0x400, 0, NULL);
-
-  if (thid >= 0){
-    sceKernelStartThread(thid, 0, NULL);
+  if (resolve_game_profile(g_game_id, &g_config, &g_profile) < 0) {
+    ud_log("ERROR: Unsupported region '%s' (%s). Plugin disabled safely to prevent crashes.",
+           g_game_id, g_profile.name ? g_profile.name : "Unknown");
+    return 0;
   }
 
-  fixed_heap = psp_malloc(0x80000);
-  sceKernelPrintf("Unplugged Deluxe fixed heap init at: %08X\n", fixed_heap);
+  if (validate_profile_hooks(&g_profile) < 0) {
+    ud_log("ERROR: Hook verification failed for '%s'. Skipping patches safely.", g_game_id);
+    return 0;
+  }
+
+  // Save original npdrm-patched sceIoOpenAsync target
+  npdrm_sceIoOpenAsync = (int (*)(const char *, int, int))(
+      JUMP_TARGET(*(volatile uint32_t *)(g_profile.jal_open_async))
+  );
+  verify_files = (int (*)(uint32_t *, uint32_t *))(g_profile.verify_files_func);
+
+  // Apply hooks and ATM bypass patches
+  _sw(MAKE_CALL(&snoop_open_async), g_profile.jal_open_async);
+  _sw(MAKE_JUMP(&h_game_init), g_profile.j_init_game);
+  _sw(g_profile.file_size_patch_instr, g_profile.file_size_check_addr);
+  _sw(0, g_profile.hash_check_addr);
+  _sw(MAKE_CALL(&h_verify_files), g_profile.jal_verify_files);
+
+  sceKernelDcacheWritebackInvalidateAll();
+  sceKernelIcacheInvalidateAll();
+  ud_log("Applied all patches successfully for %s (%s)", g_profile.game_id, g_profile.name);
+
+  init_custom_manager(&custom_man);
+  discover_customs(&custom_man);
+
+  if (g_config.auto_end_song) {
+    g_end_song_thid = sceKernelCreateThread("end_song_thrd", check_song_end, 64, 0x1000, 0, NULL);
+    if (g_end_song_thid >= 0) {
+      sceKernelStartThread(g_end_song_thid, 0, NULL);
+    }
+  }
+
+  // Smart memory strategy:
+  // At module_start (before RBU allocates its ~19MB heap), standard 24MB mode shows ~19.4MB free,
+  // while 52MB Extra Memory / High Memory Layout shows ~46.4MB free.
+  // Only pre-allocate custom heap at boot when Extra Memory is active (>= 28MB free);
+  // otherwise defer allocation until a custom song is actually loaded to prevent first-logo crashes!
+  int should_prealloc = 0;
+  if (g_config.lazy_heap == 2) {
+    should_prealloc = 1;
+  } else if (g_config.lazy_heap == 0 && max_free >= (28U * 1024U * 1024U)) {
+    should_prealloc = 1;
+  }
+
+  if (should_prealloc) {
+    ensure_custom_heap((size_t)g_config.heap_size_kb * 1024U);
+  } else {
+    ud_log("Deferred custom heap allocation (max_free=%u KB < 28672 KB; 24MB RAM mode detected). "
+           "Heap will allocate on song load. Tip: Enable Extra Memory / High Memory in CFW for 52MB mode.",
+           (unsigned int)(max_free / 1024U));
+  }
+
+  return 0;
+}
+
+// PPSSPP checks modules to confirm the game's main module is loaded
+static void CheckModulesPPSSPP(void) {
+  SceUID modules[16];
+  int count = 0;
+  int bFoundMainModule = 0;
+  int bFoundInternalModule = 0;
+
+  if (sceKernelGetModuleIdList(modules, sizeof(modules), &count) >= 0) {
+    SceKernelModuleInfo info;
+    for (int i = 0; i < count; ++i) {
+      info.size = sizeof(SceKernelModuleInfo);
+      if (sceKernelQueryModuleInfo(modules[i], &info) < 0) {
+        continue;
+      }
+      if (strcmp(info.name, MODULE_NAME_INTERNAL) == 0) {
+        bFoundMainModule = 1;
+      } else if (strcmp(info.name, MODULE_NAME) == 0) {
+        bFoundInternalModule = 1;
+      }
+    }
+  }
+
+  if (bFoundInternalModule && bFoundMainModule) {
+    main_init();
+  }
+}
+
+int module_start(SceSize argc, void *argp) {
+  if (sceIoDevctl("kemulator:", 0x00000003, NULL, 0, NULL, 0) == 0) {
+    bPPSSPP = 1;
+  }
+
+  g_plugin_dir[0] = '\0';
+  if (argc > 0 && argp != NULL) {
+    const char *raw = (const char *)argp;
+    if (raw[0] != '\0') {
+      size_t len = strlen(raw);
+      if (len < sizeof(g_plugin_dir) - 1 && raw[len - 1] == '/') {
+        strncpy(g_plugin_dir, raw, sizeof(g_plugin_dir) - 1);
+        g_plugin_dir[sizeof(g_plugin_dir) - 1] = '\0';
+      } else {
+        extract_dir_from_path(raw, g_plugin_dir, sizeof(g_plugin_dir));
+      }
+    }
+  }
+
+  if (g_plugin_dir[0] == '\0') {
+    if (bPPSSPP) {
+      strcpy(g_plugin_dir, "ms0:/PSP/PLUGINS/UnpluggedDeluxe/");
+    } else {
+      strcpy(g_plugin_dir, "ms0:/SEPLUGINS/UnpluggedDeluxe/");
+    }
+  }
+
+  if (bPPSSPP) {
+    CheckModulesPPSSPP();
+  } else {
+    main_init();
+  }
+
+  return 0;
+}
+
+int module_stop(SceSize args, void *argp) {
+  (void)args;
+  (void)argp;
+
+  g_running = 0;
+  if (g_end_song_thid >= 0) {
+    sceKernelWaitThreadEnd(g_end_song_thid, NULL);
+    sceKernelDeleteThread(g_end_song_thid);
+    g_end_song_thid = -1;
+  }
+  if (fixed_heap) {
+    psp_free(fixed_heap);
+    fixed_heap = NULL;
+    fixed_heap_size = 0;
+  }
   return 0;
 }

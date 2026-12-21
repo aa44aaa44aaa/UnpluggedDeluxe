@@ -1,84 +1,121 @@
-# Unplugged Deluxe
+# Unplugged Deluxe (Improved Fork)
 
 > This project is not affiliated with or endorsed by Harmonix, MTV Games, EA, or any other official entity associated with Rock Band. It is a fan-made utility for educational and personal use only.
+>
+> **Upstream Attribution & Licensing Note:** This repository is a fork of [maodus/UnpluggedDeluxe](https://github.com/maodus/UnpluggedDeluxe). All credit for the original reverse engineering, hooks, `.rbu` format, and plugin design goes to **maodus** and the contributors listed in Acknowledgements. Because the upstream repository does not specify an open-source license, this fork preserves upstream attribution without asserting a different license over upstream code.
 
-This is a plugin for the Playstation Portable that allows for custom content to be utilized within the game Rock Band Unplugged. This plugin will only work for the US version of the game (ULUS10418). The CRC for the game's `.ISO` that has been used to develop this plugin is `FC17DAFF`.
+A PSP / PPSSPP plugin that enables custom songs in **Rock Band Unplugged** (`ULUS10418`, US ISO CRC32 `FC17DAFF`), refactored for better stability on real PSP hardware (ARK-4, PRO-C, LME, Adrenaline), multi-language support, simpler setup, and built-in diagnostics.
+
+---
+
+## What's Improved in This Fork (`v2.1.0-fork`)
+
+- **Fixes first-logo freeze & shutdown on PSP hardware:**
+  - Replaced `PSP_HEAP_SIZE_MAX()` with `PSP_HEAP_SIZE_KB(0)` so newlib never starves the game's user RAM partition.
+  - Added open-source kernel bootstrapper (`bootstrap/` -> `UDBootstrap.prx`) that politely waits for `"rockband"` and loads `UnpluggedDeluxe.prx` into high user RAM (`PSP_SMEM_High`) without fragmenting the game heap.
+  - Smart memory threshold: pre-allocates the custom heap only when Extra Memory / High Memory Layout is active (`>= 28 MB` free at boot), and defers allocation on standard `24 MB` user RAM.
+- **Multi-language support (English, Spanish, French, German, Italian):**
+  - Automatically resolves the active language dictionary pointer at runtime instead of relying solely on the hardcoded English pointer (`0x08B5D010`).
+- **Safer custom song loading & preview fallback:**
+  - Prevents NULL-pointer crashes on instrumental / empty tracks (`0` gems or `0` bars).
+  - Clamps UI solo slots (`MAX_UI_SOLOS = 4`) and validates metadata bounds.
+  - Automatic `_PREVIEW.AT3` fallback to `CONSTANTMOTION_PREVIEW.AT3` if a custom song is missing its preview audio, preventing song-select hangs.
+- **Configuration & diagnostics (`UnpluggedDeluxe.ini`):**
+  - Optional INI file in the plugin folder for logging (`UnpluggedDeluxe.log` / `UDBootstrap.log`), heap size/mode, custom `MUSIC/` folder override, and hex hook overrides for testing other regions (`ULES01243`, `ULES01242`, `ULUS10467`).
+  - Automatic `ms0:/` and `ef0:/` (PSP Go) detection and MIPS opcode validation before patching.
+- **Reproducible builds:**
+  - Self-contained `build.py` + GitHub Actions workflow (`.github/workflows/build.yml`) that builds both `.prx` modules and packages both `.zip` archives.
+
+---
 
 ## Plugin Installation
 
-This plugin can be installed on both official hardware and emulators. However, installation on a PSP will require some extra steps and Custom Firmware (CFW) with plugin capabilities.
+### PSP (Real Hardware — ARK-4 / PRO-C / LME / PS Vita Adrenaline)
 
-### PSP (Retail Hardware)
-
-Firstly, make sure you are using an up-to-date revision of CFW. Next, you will need to install the plugin [nploader mod](https://github.com/lusid1/nploader_mod). Next, download the PSP version of this plugin from the releases section. Inside of the archive, you will find two files: `UDBootsrap.prx` and `UnpluggedDeluxe.prx`. You will **ONLY** want to install the `UDBootstrap.prx` plugin on your system. Make sure to install the bootstrapper for the game id `ULUS10418`. The bootstrapper is used to load  `UnpluggedDeluxe.prx` into user-space. Make sure **BOTH** `prx` files are in the **SAME** directory on your system.
+1. Make sure you have an up-to-date CFW with NoDRM enabled (ARK-4 includes built-in NoDRM; on PRO-C/LME install [nploader_mod](https://github.com/lusid1/nploader_mod)).
+2. Extract **`PSP-UnpluggedDeluxe.zip`** so that the `UnpluggedDeluxe` folder is located at:
+   ```
+   ms0:/SEPLUGINS/UnpluggedDeluxe/
+   ├── UDBootstrap.prx
+   ├── UnpluggedDeluxe.prx
+   └── UnpluggedDeluxe.ini
+   ```
+   *(PSP Go internal storage `ef0:/SEPLUGINS/UnpluggedDeluxe/` is also supported automatically.)*
+3. Enable **only** `UDBootstrap.prx` for `ULUS10418`:
+   - **ARK-4** (`ms0:/SEPLUGINS/PLUGINS.TXT`):
+     ```
+     ULUS10418, ms0:/SEPLUGINS/UnpluggedDeluxe/UDBootstrap.prx, on
+     ```
+   - **PRO-C / LME** (`ms0:/SEPLUGINS/GAME.TXT`):
+     ```
+     ms0:/SEPLUGINS/UnpluggedDeluxe/UDBootstrap.prx 1
+     ```
+4. **Recommended CFW settings (PSP 2000/3000/Go/Vita):**
+   - **CPU Clock in Games:** `Auto` or `Balanced` (avoid forcing Overclock if you experience instability at boot).
+   - **Extra Memory / Force High Memory Layout:** `On` / `Forced` if available for ~47 MB free user RAM headroom.
+5. Launch Rock Band Unplugged. Diagnostic logs are written to `UDBootstrap.log` and `UnpluggedDeluxe.log` in the plugin folder.
 
 ### PPSSPP (Emulator)
 
-Simply create a folder named `UnpluggedDeluxe` in your PPSSPP plugin directory. Then, download the PPSSPP version of this plugin. Afterwards, drag-and-drop both `UnpluggedDeluxe.prx` and `plugin.ini` into the directory you just created.
+1. Extract **`PPSSPP-UnpluggedDeluxe.zip`** into your PPSSPP `PSP/PLUGINS/` directory so you have:
+   ```
+   PSP/PLUGINS/UnpluggedDeluxe/
+   ├── UnpluggedDeluxe.prx
+   ├── plugin.ini
+   └── UnpluggedDeluxe.ini
+   ```
+2. Launch Rock Band Unplugged (`ULUS10418`).
+
+---
 
 ## Custom Songs
 
-- If you are not satisfied with the solo phrases on your custom track, please enable "No Solos" which can be found in the game's main menu (Extras -> Modify Game).
-
-### Custom Audio
-Rock Band Unplugged utilizes custom encrypted audio in the form of `.ATM` files for playing a song's audio tracks within the game. Beneath the encryption, these `.ATM` files contain your standard 4 instrument tracks (drum, bass, guitar, and vocal), with the addition of an addtional audio track for miscellanious sound effects. I have written a tool that allows for the creation of this audio file format, so please follow the necessary steps found on [ATMTool's](https://github.com/maodus/ATMTool) repo. This procedure is mandatory for your custom song to have custom audio. After following the encryption and conversion processes listed on the ATMTool repo, you will have obtained a `.ATM` file that can be used in-game.
-
-**Note**: This plugin patches code in Rock Band Unplugged to allow for the loading of any `.ATM` file. If you choose to only swap the audio of any song in game without the use of this plugin, please be aware that it may not work.
-
-### Custom Charts/Metadata
-If you want your song to have custom charts and metadata, I have written an additional tool, [mid2rbu](https://github.com/maodus/mid2rbu), for this process. Please install mid2rbu, and read the documentation found on the repo for the conversion process. The tool will allow you to convert any standard Fortnite Festival/Rock Band chart into a format that this plugin can recognize (a `.rbu` file). The `.rbu` file will contain song metadata and chart information for you custom song.
-
-Please keep backups of your mid2rbu config and any midi tracks. The parser will be improved/updated frequently, and you will likely have to re-generate your custom song's charts.
+- Custom audio (`.ATM`): see [maodus/ATMTool](https://github.com/maodus/ATMTool).
+- Custom charts/metadata (`.rbu`): see [maodus/mid2rbu](https://github.com/maodus/mid2rbu).
+- If you want to disable solo phrases on custom tracks, enable **No Solos** in-game (`Extras -> Modify Game`).
 
 ### Custom Song Installation
-> WARNING: The installation of custom songs may corrupt your save file. Make sure to backup your save file before attempting to install custom songs.
 
-Firstly, you will have to have atleast two DLC songs present on your system of choice. The first one has to be **YOURENOROCKNROLLFUN**. The second one can be any song, but I recommend using **CONSTANTMOTION**, more on that soon. DLC content can be found in `ms0:/PSP/GAME/ULUS10418/MUSIC/`, or if you are emulating, `PPSSPP_INSTALL_DIR/PSP/GAME/ULUS10418/MUSIC/`.
+> **WARNING:** Back up your save file before installing custom songs.
 
-After navigating to this directory, you will find a list of DLC subdirectories (assuming you have some) that may look something like this:
+You need **YOURENOROCKNROLLFUN** and a template DLC (recommended: **CONSTANTMOTION**, 06:57 length) inside `ms0:/PSP/GAME/ULUS10418/MUSIC/` (or `PPSSPP/PSP/GAME/ULUS10418/MUSIC/`).
 
-<pre> <code> PSP/GAME/ULUS10418/MUSIC/
-	├── CONSTANTMOTION/
-	├── .../
-	└── YOURENOROCKNROLLFUN/</code> </pre>
+1. Duplicate `CONSTANTMOTION/` and rename the folder with a **`Z`** prefix (e.g. `ZMYSONG/`).
+2. Remove `CONSTANTMOTION.ATM`, and copy your `ZMYSONG.ATM` and `ZMYSONG.rbu` into `ZMYSONG/` (matching the folder name in **UPPERCASE**).
+3. Rename or provide `ZMYSONG_PREVIEW.AT3` (if missing, `v2.1.0-fork` automatically falls back to `CONSTANTMOTION_PREVIEW.AT3`).
 
+Expected folder layout:
+```
+PSP/GAME/ULUS10418/MUSIC/ZMYSONG/
+├── TEXT/
+├── BEATMATCH.STR.EDAT
+├── JB000466.STR.EDAT
+├── JS000466.STR.EDAT
+├── ZMYSONG.ATM
+├── ZMYSONG.rbu
+└── ZMYSONG_PREVIEW.AT3   (optional in v2.1.0-fork; falls back automatically)
+```
 
-The first step in the custom installation process will be to simply copy and paste any of your subdirectories (*preferably CONSTANTMOTION*) and rename it to `ZSONGNAME`. For example, if you were importing the song *Know Your Enemy*, you would name the folder `ZKNOWYOURENEMY`. The **Z** prefix is necessary because it is how the plugin recognizes custom content. All custom content **MUST** be prefixed with a **Z**.
+---
 
- **CONSTANTMOTION** is recommended as the DLC of choice because it has the longest running time (06:57). Any standard DLC song shorter than the running time of the song you import will end abruptly.
+## Building from Source
 
-After creating the new custom DLC subdirectory, you DLC folder should look something like this:
+Requires the [pspdev](https://github.com/pspdev/pspdev) toolchain (`psp-gcc`, `psp-fixup-imports`, `psp-prxgen`):
 
-<pre> <code> PSP/GAME/ULUS10418/MUSIC/
-	├── CONSTANTMOTION/
-	├── .../
-	├── YOURENOROCKNROLLFUN/
-	└── ZSONGNAME/</code> </pre>
- 
-Now the rest of this installation process assumes you are in possession of a custom `.rbu` and `.ATM` file, if you do not have these, please the read the instructions on [custom audio](https://github.com/maodus/UnpluggedDeluxe#custom-audio) and [custom chart/metadata](https://github.com/maodus/UnpluggedDeluxe#custom-chartsmetadata) creation. Next, please make sure to rename your `.rbu` file and `.ATM` file to the exact same **uppercase** name as the DLC folder you created in the last step (i.e. `ZSONGNAME`). Once you have obtained a `ZSONGNAME.rbu` (chart/metadata) file and a `ZSONGNAME.ATM` (audio) file, place them into the new folder you just created. Make sure you delete the previous `.ATM` file from the old song you had originally copied. Your custom subdirectory should look something like this after following these steps:
+```bash
+python3 build.py
+```
 
-<pre> <code> ZSONGNAME/
-	├── TEXT/
-	├── BEATMATCH.STR.EDAT
-	├── JBxxxxxx.STR.EDAT
-	├── JSxxxxxx.STR.EDAT
-	├── ZSONGNAME.ATM
-	├── ZSONGNAME.rbu
-	└── ZSONGNAME_PREVIEW.AT3</code> </pre>
+Outputs:
+- `build/UnpluggedDeluxe.prx`
+- `build/UDBootstrap.prx`
+- `dist/PSP-UnpluggedDeluxe.zip`
+- `dist/PPSSPP-UnpluggedDeluxe.zip`
 
-Obtaining a custom `_PREVIEW.AT3` file is optional, just make sure to rename the file with the prefix of your song. After that, launch the game and your custom song should be playable in the quickplay menu!
-
-Work will be done to try and simplify the DLC requirements (ideally to just one), but for now, you must have **YOURENOROCKNROLLFUN** and preferably **CONSTANTMOTION**.
-
-## Remarks
-
-This rendition of Rock Band customs is in no way comparable to the quality of traditional customs. There are most notably issues in regards to memory constraints and phrase timings. This game is tremendously hard to reverse engineer and doing so is very time consuming.
-
-Despite the shortcomings, I hope some of you can enjoy some custom content in Rock Band Unplugged for the first time since its release! I will try to keep improving this plugin, but doing so will take a lot of time. Thank you for understanding.
+---
 
 ## Acknowledgements
 
-This project would not have been possible without help from the following:
-
+- **[maodus](https://github.com/maodus/UnpluggedDeluxe)** — original UnpluggedDeluxe, ATMTool, mid2rbu, and RBUTool.
 - MiloHax Discord server.
 - Contributors of the RB3 decompilation effort.

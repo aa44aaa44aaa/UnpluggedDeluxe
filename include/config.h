@@ -1,0 +1,27 @@
+#ifndef UD_CONFIG_H
+#define UD_CONFIG_H
+
+#include <stdint.h>
+#include "common.h"
+
+typedef struct {
+  int enable_log;
+  int debug_dump;
+  int auto_end_song;
+  int heap_size_kb;
+  int lazy_heap; // 0 = auto (pre-alloc only if >= 4MB free), 1 = always lazy, 2 = force pre-alloc
+  char custom_dir[MAX_FILE_PATH_LEN];
+
+  // Optional [offsets] overrides for testing new regions/revisions without recompiling
+  uint32_t ov_jal_open_async;
+  uint32_t ov_j_init_game;
+  uint32_t ov_file_size_check;
+  uint32_t ov_hash_check;
+  uint32_t ov_verify_files_func;
+  uint32_t ov_jal_verify_files;
+} UDConfig;
+
+void config_set_defaults(UDConfig *cfg);
+int config_load(const char *plugin_dir, UDConfig *cfg);
+
+#endif

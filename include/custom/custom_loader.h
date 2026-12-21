@@ -2,21 +2,23 @@
 #define CUSTOM_LOADER_H
 
 #include <stdint.h>
+#include <stddef.h>
 #include "allocation/bump_alloc.h"
+#include "rbu/game_profile.h"
 
+int start_custom_load(char const *custom_path);
+size_t get_custom_file_size(void);
+int end_custom_load(void);
 
-int start_custom_load(const char *custom_path);
+int load_tempo_map(BumpAllocator *allocator, const GameProfile *profile);
+int load_beat_map(BumpAllocator *allocator, const GameProfile *profile);
+int load_measure_map(BumpAllocator *allocator, const GameProfile *profile);
 
-void load_tempo_map(BumpAllocator *allocator);
-void load_beat_map(BumpAllocator *allocator);
-void load_measure_map(BumpAllocator *allocator);
+int set_load_difficulty(uint32_t difficulty);
 
-void set_load_difficulty(uint32_t difficulty);
+int load_gems(BumpAllocator *allocator, const GameProfile *profile, uint32_t difficulty);
+int load_bars(BumpAllocator *allocator, const GameProfile *profile);
+int load_solos(BumpAllocator *allocator, const GameProfile *profile);
+void log_last_chart_stats(void);
 
-void load_gems(BumpAllocator *allocator, uint32_t difficulty);
-void load_bars(BumpAllocator *allocator);
-void load_solos(BumpAllocator *allocator);
-
-int end_custom_load();
-
-#endif // CUSTOM_LOADER_H
+#endif
