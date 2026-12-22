@@ -514,9 +514,14 @@ static int snoop_open_async(const char *filename, int flags, int mode) {
   if (filename) {
     int is_music = (strstr(filename, "/MUSIC/") != NULL || strstr(filename, "/music/") != NULL);
     if (is_music) {
-      // Preserve original requested path in last_file so inject_custom identifies the song
-      strncpy(last_file, filename, MAX_FILE_PATH_LEN - 1);
-      last_file[MAX_FILE_PATH_LEN - 1] = '\0';
+      if (ends_with_ci(filename, "BEATMATCH.STR.EDAT") || ends_with_ci(filename, "BEATMATCH.STR")) {
+        // Record active song only when BEATMATCH loads (prevents stale custom injection on later disc songs)
+        strncpy(last_file, filename, MAX_FILE_PATH_LEN - 1);
+        last_file[MAX_FILE_PATH_LEN - 1] = '\0';
+      } else if (ends_with_ci(filename, "_PREVIEW.AT3")) {
+        // Back in song-select menu: clear previous song so stock disc songs never inherit it
+        last_file[0] = '\0';
+      }
 
       if (g_config.debug_dump && music_open_logs < 30 && strcmp(filename, last_logged_music) != 0) {
         strncpy(last_logged_music, filename, sizeof(last_logged_music) - 1);
@@ -538,8 +543,7 @@ static int h_sceIoOpen(const char *filename, int flags, int mode) {
     int is_custom = 0;
     open_path = resolve_custom_io_path(filename, redirect_buf, sizeof(redirect_buf), 2, &is_custom);
     if (is_custom && (ends_with_ci(filename, "BEATMATCH.STR.EDAT") ||
-                      ends_with_ci(filename, "BEATMATCH.STR") ||
-                      ends_with_ci(filename, ".ATM"))) {
+                      ends_with_ci(filename, "BEATMATCH.STR"))) {
       strncpy(last_file, filename, MAX_FILE_PATH_LEN - 1);
       last_file[MAX_FILE_PATH_LEN - 1] = '\0';
     }
