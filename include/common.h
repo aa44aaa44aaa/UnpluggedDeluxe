@@ -1,7 +1,7 @@
 #ifndef MEM_MACROS_H
 #define MEM_MACROS_H
 
-#define UD_VERSION_STR "2.3.0-fork"
+#define UD_VERSION_STR "2.3.1-fork"
 
 #define MAX_CUSTOMS 64 // Maximum number of custom songs allowed
 #define MAX_UI_SOLOS 4 // Engine UI solo buffer holds at most 4 start/end slots per track

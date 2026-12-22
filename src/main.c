@@ -385,24 +385,88 @@ static int file_exists_stat(const char *path) {
 
 /*
  * nploader_mod / ARK NoDRM does not provide patches to this user module,
- * so calling sceIoOpenAsync directly won't decrypt DLC. Instead we call the
- * game's patched sceIoOpenAsync target saved at hook install time.
+ * so calling sceIoOpenAsync/sceIoOpen/sceIoGetstat directly won't decrypt DLC.
+ * Instead we call the game's own IoFileMgrForUser import stubs saved at hook install time.
  */
 static int (*npdrm_sceIoOpenAsync)(const char *filename, int flags, int mode) = NULL;
+static int (*orig_sceIoOpen)(const char *filename, int flags, int mode) = NULL;
+static int (*orig_sceIoGetstat)(const char *filename, SceIoStat *stat) = NULL;
+
+static const char *resolve_custom_io_path(const char *filename, char *buf, size_t buf_size,
+                                          int log_tag, int *out_is_custom) {
+  if (out_is_custom) *out_is_custom = 0;
+  if (!filename || !buf || buf_size == 0) {
+    return filename;
+  }
+
+  char path_copy[MAX_FILE_PATH_LEN];
+  strncpy(path_copy, filename, sizeof(path_copy) - 1);
+  path_copy[sizeof(path_copy) - 1] = '\0';
+
+  char custom_name[MAX_CUSTOM_LEN];
+  if (extract_custom_name(path_copy, custom_name) != 0) {
+    return filename;
+  }
+
+  const CustomPaths *paths = get_custom_paths(&custom_man, custom_name);
+  if (!paths) {
+    return filename;
+  }
+
+  if (out_is_custom) *out_is_custom = 1;
+
+  if (ends_with_ci(filename, ".ATM")) {
+    if (build_custom_file_path(paths, paths->atm_name, buf, buf_size) == 0) {
+      if (log_tag) {
+        ud_log("VFS[%s] ATM (%s) -> %s",
+               log_tag == 1 ? "openAsync" : (log_tag == 2 ? "open" : "stat"),
+               custom_name, buf);
+      }
+      return buf;
+    }
+  } else if (ends_with_ci(filename, "BEATMATCH.STR.EDAT") ||
+             ends_with_ci(filename, "BEATMATCH.STR")) {
+    if (paths->has_local_beatmatch && file_exists_stat(filename)) {
+      return filename;
+    }
+    const char *target = (!g_using_disc_template && custom_man.shared_beatmatch_path[0] != '\0')
+                           ? custom_man.shared_beatmatch_path
+                           : DISC_TEMPLATE_BEATMATCH;
+    if (log_tag) {
+      ud_log("VFS[%s] BEATMATCH (%s) -> %s",
+             log_tag == 1 ? "openAsync" : (log_tag == 2 ? "open" : "stat"),
+             custom_name, target);
+    }
+    return target;
+  } else if (ends_with_ci(filename, "_PREVIEW.AT3")) {
+    if (paths->preview_name[0] != '\0' &&
+        build_custom_file_path(paths, paths->preview_name, buf, buf_size) == 0 &&
+        file_exists_stat(buf)) {
+      return buf;
+    }
+    if (!g_using_disc_template && custom_man.shared_preview_path[0] != '\0') {
+      return custom_man.shared_preview_path;
+    }
+    return DISC_TEMPLATE_PREVIEW;
+  }
+
+  return filename;
+}
+
 static int snoop_open_async(const char *filename, int flags, int mode) {
-  static char redirect_path[MAX_FILE_PATH_LEN];
   static char last_logged_music[MAX_FILE_PATH_LEN];
   static int music_open_logs = 0;
+  char redirect_buf[MAX_FILE_PATH_LEN];
   const char *open_path = filename;
 
   if (filename) {
-    // Always preserve original requested path in last_file so inject_custom identifies the song
-    strncpy(last_file, filename, MAX_FILE_PATH_LEN - 1);
-    last_file[MAX_FILE_PATH_LEN - 1] = '\0';
+    int is_music = (strstr(filename, "/MUSIC/") != NULL || strstr(filename, "/music/") != NULL);
+    if (is_music) {
+      // Preserve original requested path in last_file so inject_custom identifies the song
+      strncpy(last_file, filename, MAX_FILE_PATH_LEN - 1);
+      last_file[MAX_FILE_PATH_LEN - 1] = '\0';
 
-    if (g_config.debug_dump && music_open_logs < 30 &&
-        (strstr(filename, "/MUSIC/") != NULL || strstr(filename, "/music/") != NULL)) {
-      if (strcmp(filename, last_logged_music) != 0) {
+      if (g_config.debug_dump && music_open_logs < 30 && strcmp(filename, last_logged_music) != 0) {
         strncpy(last_logged_music, filename, sizeof(last_logged_music) - 1);
         last_logged_music[sizeof(last_logged_music) - 1] = '\0';
         music_open_logs++;
@@ -410,41 +474,117 @@ static int snoop_open_async(const char *filename, int flags, int mode) {
       }
     }
 
-    char custom_name[MAX_CUSTOM_LEN];
-    if (extract_custom_name(last_file, custom_name) == 0) {
-      const CustomPaths *paths = get_custom_paths(&custom_man, custom_name);
-      if (paths) {
-        if (ends_with_ci(filename, ".ATM")) {
-          if (build_custom_file_path(paths, paths->atm_name, redirect_path, sizeof(redirect_path)) == 0) {
-            open_path = redirect_path;
-          }
-          ud_log("Opening custom ATM: %s", open_path);
-        } else if (ends_with_ci(filename, "BEATMATCH.STR.EDAT") ||
-                   ends_with_ci(filename, "BEATMATCH.STR")) {
-          if (paths->has_local_beatmatch && file_exists_stat(filename)) {
-            open_path = filename;
-          } else if (!g_using_disc_template && custom_man.shared_beatmatch_path[0] != '\0') {
-            open_path = custom_man.shared_beatmatch_path;
-            ud_log("Virtual BEATMATCH (%s) -> %s", custom_name, open_path);
-          } else {
-            open_path = DISC_TEMPLATE_BEATMATCH;
-            ud_log("Virtual BEATMATCH (%s) -> %s", custom_name, open_path);
-          }
-        } else if (ends_with_ci(filename, "_PREVIEW.AT3")) {
-          if (paths->preview_name[0] != '\0' &&
-              build_custom_file_path(paths, paths->preview_name, redirect_path, sizeof(redirect_path)) == 0 &&
-              file_exists_stat(redirect_path)) {
-            open_path = redirect_path;
-          } else if (!g_using_disc_template && custom_man.shared_preview_path[0] != '\0') {
-            open_path = custom_man.shared_preview_path;
-          } else {
-            open_path = DISC_TEMPLATE_PREVIEW;
-          }
-        }
-      }
-    }
+    open_path = resolve_custom_io_path(filename, redirect_buf, sizeof(redirect_buf), 1, NULL);
   }
   return npdrm_sceIoOpenAsync(open_path, flags, mode);
+}
+
+static int h_sceIoOpen(const char *filename, int flags, int mode) {
+  char redirect_buf[MAX_FILE_PATH_LEN];
+  const char *open_path = filename;
+  if (filename) {
+    int is_custom = 0;
+    open_path = resolve_custom_io_path(filename, redirect_buf, sizeof(redirect_buf), 2, &is_custom);
+    if (is_custom && (ends_with_ci(filename, "BEATMATCH.STR.EDAT") ||
+                      ends_with_ci(filename, "BEATMATCH.STR") ||
+                      ends_with_ci(filename, ".ATM"))) {
+      strncpy(last_file, filename, MAX_FILE_PATH_LEN - 1);
+      last_file[MAX_FILE_PATH_LEN - 1] = '\0';
+    }
+  }
+  return orig_sceIoOpen(open_path, flags, mode);
+}
+
+static int h_sceIoGetstat(const char *filename, SceIoStat *stat) {
+  char redirect_buf[MAX_FILE_PATH_LEN];
+  const char *stat_path = filename;
+  if (filename) {
+    stat_path = resolve_custom_io_path(filename, redirect_buf, sizeof(redirect_buf), 3, NULL);
+  }
+  return orig_sceIoGetstat(stat_path, stat);
+}
+
+typedef struct {
+  const char *libname;
+  uint16_t version;
+  uint16_t attribute;
+  uint8_t  len;
+  uint8_t  vstubcount;
+  uint16_t stubcount;
+  uint32_t *nidtable;
+  uint32_t stubtable;
+} PSPStubTable;
+
+static void install_io_vfs_hooks(uint32_t stub_open_async) {
+  uint32_t stub_open = 0;
+  uint32_t stub_getstat = 0;
+
+  // Locate the game's IoFileMgrForUser stub table and verify against known sceIoOpenAsync stub
+  for (uint32_t addr = 0x08AE0000U; addr < 0x08B60000U; addr += 4) {
+    const PSPStubTable *t = (const PSPStubTable *)addr;
+    if (!IS_VALID_USER_PTR((uint32_t)t->libname) ||
+        !IS_VALID_USER_PTR((uint32_t)t->nidtable) ||
+        !IS_VALID_USER_PTR(t->stubtable)) {
+      continue;
+    }
+    if (t->len < 5 || t->len > 8 || t->stubcount == 0 || t->stubcount > 64) {
+      continue;
+    }
+    if (strcmp(t->libname, "IoFileMgrForUser") != 0) {
+      continue;
+    }
+
+    int verified = 0;
+    uint32_t found_open = 0;
+    uint32_t found_getstat = 0;
+    for (uint16_t k = 0; k < t->stubcount; k++) {
+      uint32_t nid = t->nidtable[k];
+      uint32_t stub_addr = t->stubtable + (uint32_t)k * 8U;
+      if (nid == 0x89AA9906U && stub_addr == stub_open_async) {
+        verified = 1;
+      } else if (nid == 0x109F50BCU) {
+        found_open = stub_addr;
+      } else if (nid == 0xACE946E8U) {
+        found_getstat = stub_addr;
+      }
+    }
+
+    if (verified) {
+      stub_open = found_open;
+      stub_getstat = found_getstat;
+      break;
+    }
+  }
+
+  uint32_t jal_oa = MAKE_CALL(stub_open_async);
+  uint32_t jal_o  = stub_open ? MAKE_CALL(stub_open) : 0;
+  uint32_t jal_gs = stub_getstat ? MAKE_CALL(stub_getstat) : 0;
+
+  if (stub_open)    orig_sceIoOpen = (int (*)(const char *, int, int))stub_open;
+  if (stub_getstat) orig_sceIoGetstat = (int (*)(const char *, SceIoStat *))stub_getstat;
+
+  int cnt_oa = 0, cnt_o = 0, cnt_gs = 0;
+  uint32_t scan_end = (stub_open_async > 0x08804000U && stub_open_async < 0x08B50000U)
+                        ? (stub_open_async & ~0xFFFU)
+                        : 0x08B30000U;
+
+  for (uint32_t pc = 0x08804000U; pc < scan_end; pc += 4) {
+    uint32_t ins = *(volatile uint32_t *)pc;
+    if (ins == jal_oa) {
+      _sw(MAKE_CALL(&snoop_open_async), pc);
+      cnt_oa++;
+    } else if (jal_o && ins == jal_o) {
+      _sw(MAKE_CALL(&h_sceIoOpen), pc);
+      cnt_o++;
+    } else if (jal_gs && ins == jal_gs) {
+      _sw(MAKE_CALL(&h_sceIoGetstat), pc);
+      cnt_gs++;
+    }
+  }
+
+  ud_log("VFS hooks installed: openAsync=%d open=%d getstat=%d (stubs 0x%08X / 0x%08X / 0x%08X)",
+         cnt_oa, cnt_o, cnt_gs,
+         (unsigned int)stub_open_async, (unsigned int)stub_open, (unsigned int)stub_getstat);
 }
 
 static int is_printable_cstr(uint32_t addr, int max_check) {
@@ -808,9 +948,8 @@ static int main_init(void) {
   }
 
   // Save original npdrm-patched sceIoOpenAsync target
-  npdrm_sceIoOpenAsync = (int (*)(const char *, int, int))(
-      JUMP_TARGET(*(volatile uint32_t *)(g_profile.jal_open_async))
-  );
+  uint32_t stub_open_async = JUMP_TARGET(*(volatile uint32_t *)(g_profile.jal_open_async));
+  npdrm_sceIoOpenAsync = (int (*)(const char *, int, int))(stub_open_async);
   verify_files = (int (*)(uint32_t *, uint32_t *))(g_profile.verify_files_func);
 
   // Apply hooks and ATM bypass patches
@@ -819,6 +958,10 @@ static int main_init(void) {
   _sw(g_profile.file_size_patch_instr, g_profile.file_size_check_addr);
   _sw(0, g_profile.hash_check_addr);
   _sw(MAKE_CALL(&h_verify_files), g_profile.jal_verify_files);
+
+  // Hook all game IoFileMgrForUser calls (sceIoOpenAsync, sceIoOpen, sceIoGetstat)
+  // so 2-file CUSTOMS/ folders and 0-DLC disc0 redirection work transparently!
+  install_io_vfs_hooks(stub_open_async);
 
   sceKernelDcacheWritebackInvalidateAll();
   sceKernelIcacheInvalidateAll();
