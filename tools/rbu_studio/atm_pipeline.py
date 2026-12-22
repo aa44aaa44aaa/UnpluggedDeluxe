@@ -128,11 +128,11 @@ def _hc128_crypt(key16: bytes, iv16: bytes, data: bytes) -> bytes:
 
 
 def _atm_secret_key(header_words: Tuple[int, ...]) -> bytes:
-    # header_words: [0]=key1, [2]=key2, [4]=key3, [10]=key4
-    k0 = (header_words[0] ^ 0x5156B456) & 0xFFFFFFFF
+    # ATMHeader layout: [0]=key4, [2]=key2, [4]=key1, [13]=key3
+    k0 = (header_words[4] ^ 0x5156B456) & 0xFFFFFFFF
     k1 = (header_words[2] ^ 0x28CBD70B) & 0xFFFFFFFF
-    k2 = (header_words[4] ^ 0x4B5AEFFC) & 0xFFFFFFFF
-    k3 = (header_words[10] ^ 0x6165E84B) & 0xFFFFFFFF
+    k2 = (header_words[13] ^ 0x4B5AEFFC) & 0xFFFFFFFF
+    k3 = (header_words[0] ^ 0x6165E84B) & 0xFFFFFFFF
     return struct.pack("<4I", k0, k1, k2, k3)
 
 
@@ -384,12 +384,13 @@ def _write_silent_wav(path: Path, duration_sec: float, sample_rate: int = 44100,
 
 def _wrap_oma_atrac3_as_psp_at3(oma_path: Path, at3_path: Path, stereo: bool = False) -> None:
     """
-    Convert an atracdenc ATRAC3 LP2 (.oma) file into a PSP RIFF/WAVE .AT3 file.
+    Convert an atracdenc ATRAC3 LP2 (.oma) file into a Sony PSP-compliant RIFF/WAVE .AT3 file.
     In ATRAC3 LP2 (codingMode=0, independent channels), each 384-byte frame holds
     two independent 192-byte mono 66.15 kbps frames.
       - stereo=False (for RBU .ATM tracks): extracts channel 0 (192 B/frame) and
         writes the exact 76-byte mono 66.2 kbps RIFF/WAVE 0x0270 header expected by RBU.
-      - stereo=True (for _PREVIEW.AT3): keeps full 384 B/frame stereo 132.3 kbps RIFF/WAVE 0x0270.
+      - stereo=True (for _PREVIEW.AT3 fallback): keeps full 384 B/frame stereo 132.3 kbps
+        with bytes_per_frame = 0x1000 (4096) as required by Sony sceAtrac.
     """
     raw = oma_path.read_bytes()
     if len(raw) < 96 or raw[:3] != b"EA3":
@@ -405,14 +406,18 @@ def _wrap_oma_atrac3_as_psp_at3(oma_path: Path, at3_path: Path, stereo: bool = F
         channels = 2
         avg_bps = 16538
         block_align = 384
+        bytes_per_frame = 0x1000  # 1024 samples * 2ch * 2B
     else:
         audio_data = b"".join(payload[i * 384 : i * 384 + 192] for i in range(n_frames))
         channels = 1
         avg_bps = 8269
         block_align = 192
+        bytes_per_frame = 0x0800  # 1024 samples * 1ch * 2B
 
-    n_samples = n_frames * 1024
-    fmt_extra = struct.pack("<7H", 1, 0x0800, 0, 0, 0, 1, 0)
+    # Sony sceAtrac requires fact.total_samples + fact.delay (1024) <= n_frames * 1024!
+    # Matching Sony at3tool (-2 frames margin so hardware decoder never reads past EOF).
+    n_samples = max(1024, (n_frames - 2) * 1024) if n_frames > 2 else n_frames * 1024
+    fmt_extra = struct.pack("<HIHHHH", 1, bytes_per_frame, 0, 0, 1, 0)
     fmt_chunk = struct.pack(
         "<4sIHHIIHHH", b"fmt ", 32, 0x0270, channels, 44100, avg_bps, block_align, 0, 14
     ) + fmt_extra
@@ -422,12 +427,51 @@ def _wrap_oma_atrac3_as_psp_at3(oma_path: Path, at3_path: Path, stereo: bool = F
     at3_path.write_bytes(struct.pack("<4sI", b"RIFF", len(body)) + body)
 
 
+def _wrap_oma_atrac3plus_as_psp_at3(oma_path: Path, at3_path: Path) -> None:
+    """
+    Convert an atracdenc ATRAC3plus (.oma) file into a Sony PSP-compliant 52-byte
+    WAVE_FORMAT_EXTENSIBLE (0xFFFE) RIFF/WAVE .AT3 preview file matching stock
+    Rock Band Unplugged _PREVIEW.AT3 headers byte-for-byte.
+    """
+    raw = oma_path.read_bytes()
+    if len(raw) < 96 or raw[:3] != b"EA3" or raw[32] != 1:
+        raise RuntimeError(f"Unexpected ATRAC3+ OMA output from atracdenc ({oma_path})")
+    hdr_sz = struct.unpack_from(">H", raw, 4)[0]
+    cfg_bytes = raw[34:36]
+    cfg = struct.unpack_from(">H", raw, 34)[0]
+    frame_size = ((cfg & 0x03FF) + 1) * 8
+    payload = raw[hdr_sz:]
+    n_frames = len(payload) // frame_size
+    if n_frames <= 0:
+        raise RuntimeError("atracdenc produced 0 ATRAC3+ frames")
+
+    audio_data = payload[: n_frames * frame_size]
+    avg_bps = int(round(frame_size * 44100 / 2048))
+    guid = bytes.fromhex("bfaa23e958cb7144a119fffa01e4ce62")
+    fmt_chunk = (
+        struct.pack(
+            "<4sIHHIIHHHHI",
+            b"fmt ", 52, 0xFFFE, 2, 44100, avg_bps, frame_size, 0, 34, 2048, 3,
+        )
+        + guid
+        + struct.pack("<H", 1)
+        + cfg_bytes
+        + b"\x00" * 8
+    )
+    n_samples = max(2048, (n_frames - 2) * 2048) if n_frames > 2 else n_frames * 2048
+    fact_chunk = struct.pack("<4sIII", b"fact", 8, n_samples, 2048)
+    data_chunk = struct.pack("<4sI", b"data", len(audio_data)) + audio_data
+    body = b"WAVE" + fmt_chunk + fact_chunk + data_chunk
+    at3_path.write_bytes(struct.pack("<4sI", b"RIFF", len(body)) + body)
+
+
 def _encode_wav_to_at3(
     wav_path: Path, at3_path: Path, tools: Dict[str, Optional[str]], stereo: bool = False
 ) -> None:
     if tools.get("at3tool"):
+        br = "128" if stereo else "66"
         subprocess.run(
-            [tools["at3tool"], "-e", "-br", "66", str(wav_path), str(at3_path)],
+            [tools["at3tool"], "-e", "-br", br, str(wav_path), str(at3_path)],
             check=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -435,6 +479,22 @@ def _encode_wav_to_at3(
         return
     if tools.get("atracdenc"):
         oma_tmp = at3_path.with_suffix(".oma")
+        if stereo:
+            # Rock Band Unplugged _PREVIEW.AT3 files are stereo ATRAC3+ (0xFFFE)
+            r = subprocess.run(
+                [tools["atracdenc"], "-e", "atrac3plus", "-i", str(wav_path), "-o", str(oma_tmp)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            if r.returncode == 0 and oma_tmp.is_file() and oma_tmp.stat().st_size > 96:
+                try:
+                    _wrap_oma_atrac3plus_as_psp_at3(oma_tmp, at3_path)
+                    return
+                finally:
+                    try:
+                        oma_tmp.unlink()
+                    except OSError:
+                        pass
         subprocess.run(
             [tools["atracdenc"], "-e", "atrac3", "-i", str(wav_path), "-o", str(oma_tmp)],
             check=True,

@@ -65,6 +65,29 @@ static const char *DISC_TEMPLATE_PREVIEW   = "disc0:/PSP_GAME/USRDIR/MUSIC/AQUAL
 
 static int main_init(void);
 
+static uint32_t hash_custom_song_id(const char *internal_name) {
+  // Deterministic 32-bit FNV-1a hash of lowercase internal_name so every custom song
+  // keeps its own permanent save-file slot even when songs are added/removed/reordered.
+  uint32_t h = 0x811C9DC5U;
+  const char *prefix = "UD:";
+  while (*prefix) {
+    h ^= (uint8_t)(*prefix++);
+    h *= 0x01000193U;
+  }
+  if (internal_name) {
+    while (*internal_name) {
+      unsigned char c = (unsigned char)(*internal_name++);
+      if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
+      h ^= (uint32_t)c;
+      h *= 0x01000193U;
+    }
+  }
+  // Keep bit 31 set and bit 0 set (avoid 0 and 0xFFFFFFFF and low disc IDs)
+  h |= 0x80000001U;
+  if (h == 0xFFFFFFFFU) h = 0x8000FFFFU;
+  return h;
+}
+
 static void format_custom_badge(char *dst, size_t dst_size, const char *base,
                                 const char *tag, int prepend) {
   if (!dst || dst_size == 0) return;
@@ -512,14 +535,19 @@ static int snoop_open_async(const char *filename, int flags, int mode) {
   const char *open_path = filename;
 
   if (filename) {
+    int is_custom = 0;
+    open_path = resolve_custom_io_path(filename, redirect_buf, sizeof(redirect_buf), 1, &is_custom);
+
     int is_music = (strstr(filename, "/MUSIC/") != NULL || strstr(filename, "/music/") != NULL);
     if (is_music) {
       if (ends_with_ci(filename, "BEATMATCH.STR.EDAT") || ends_with_ci(filename, "BEATMATCH.STR")) {
-        // Record active song only when BEATMATCH loads (prevents stale custom injection on later disc songs)
+        // Record active song only when BEATMATCH loads
         strncpy(last_file, filename, MAX_FILE_PATH_LEN - 1);
         last_file[MAX_FILE_PATH_LEN - 1] = '\0';
-      } else if (ends_with_ci(filename, "_PREVIEW.AT3")) {
-        // Back in song-select menu: clear previous song so stock disc songs never inherit it
+      } else if (ends_with_ci(filename, "_PREVIEW.AT3") || ends_with_ci(filename, ".ATM") ||
+                 ends_with_ci(filename, ".STR.EDAT") || ends_with_ci(filename, ".STR")) {
+        // Clear latched BEATMATCH once its .ATM opens (after h_game_init) or when returning
+        // to menu previews / jukebox tracks so stock disc/menu songs never inherit a custom chart.
         last_file[0] = '\0';
       }
 
@@ -530,8 +558,6 @@ static int snoop_open_async(const char *filename, int flags, int mode) {
         ud_log("  [IO_ASYNC #%d] %s", music_open_logs, filename);
       }
     }
-
-    open_path = resolve_custom_io_path(filename, redirect_buf, sizeof(redirect_buf), 1, NULL);
   }
   return npdrm_sceIoOpenAsync(open_path, flags, mode);
 }
@@ -896,7 +922,7 @@ static int h_verify_files(uint32_t *param_1, uint32_t *param_2) {
     dict_table[dict_idx] = (uint8_t *)g_tagged_titles[i];
     dict_table[dict_idx + 1] = (uint8_t *)g_tagged_artists[i];
 
-    song_info->id = (int)(0x0000FFFFU | (i << 16));
+    song_info->id = (int)hash_custom_song_id(custom->name_internal);
     song_info->internal_name_1 = custom->name_internal;
     song_info->internal_name_2 = custom->name_internal;
     song_info->song_title_id = (int)dict_idx;
