@@ -45,7 +45,9 @@ from rbu_studio.atm_pipeline import (
     build_atm_and_preview,
     decode_atm,
     detect_audio_tools,
+    discover_audio_stem_groups,
     discover_audio_stems,
+    merge_stem_group_if_needed,
 )
 from rbu_studio.chart_importer import (
     _fill_missing_difficulties,
@@ -310,7 +312,19 @@ class StudioHandler(BaseHTTPRequestHandler):
                     return
                 chart, meta = import_any_chart(src)
                 src_dir = src if src.is_dir() else src.parent
-                stems = discover_audio_stems(src_dir)
+                stem_groups = discover_audio_stem_groups(src_dir)
+                tools = detect_audio_tools()
+                stems: Dict[int, Path] = {}
+                slot_labels = ("drums", "bass", "guitar", "vocals", "backing")
+                for slot, flist in stem_groups.items():
+                    non_at3 = [f for f in flist if f.suffix.lower() != ".at3"]
+                    if not non_at3:
+                        continue
+                    if len(non_at3) > 1:
+                        merged_p = STATE.temp_dir / f"merged_{slot_labels[slot]}.ogg"
+                        stems[slot] = merge_stem_group_if_needed(non_at3, merged_p, tools)
+                    else:
+                        stems[slot] = non_at3[0]
                 # Pick best browser-playable audio (mp3/ogg/wav/flac/m4a)
                 browser_audio = None
                 for slot in (4, 2, 0, 1, 3):
@@ -330,7 +344,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                     STATE.chart = chart
                     STATE.source_dir = src_dir
                     STATE.audio_path = browser_audio
-                    STATE.stems = {k: v for k, v in stems.items() if v.suffix.lower() != ".at3"}
+                    STATE.stems = stems
                     STATE.existing_atm = atms[0] if atms else None
                     STATE.existing_preview = prevs[0] if prevs else None
                     STATE.song_id = sanitize_song_id(chart.title or src_dir.name)
@@ -346,7 +360,9 @@ class StudioHandler(BaseHTTPRequestHandler):
                     "stems": STATE.stems_payload(),
                     "existing_atm": str(atms[0]) if atms else "",
                     "atm_info": atm_info,
-                    "stems_found": [f"{k}:{v.name}" for k, v in sorted(stems.items())],
+                    "stems_found": [
+                        f"{k}:{'+'.join(x.name for x in v)}" for k, v in sorted(stem_groups.items())
+                    ],
                     "chart": chart.to_dict(),
                 })
                 return
@@ -616,13 +632,25 @@ def run_cli_convert(args) -> int:
             prev_ms = 30000
 
         try:
-            info = build_atm_and_preview(
-                audio_source=src_dir,
-                out_atm=atm_out,
-                out_preview=prev_out,
-                duration_sec=chart.get_duration_ms() / 1000.0 + 3.0,
-                preview_start_ms=prev_ms,
-            )
+            stem_groups = discover_audio_stem_groups(src_dir)
+            tools = detect_audio_tools()
+            with tempfile.TemporaryDirectory(prefix="rbu_cli_merge_") as mtd:
+                merged_stems: Dict[int, Path] = {}
+                for slot, flist in stem_groups.items():
+                    if len(flist) > 1:
+                        merged_stems[slot] = merge_stem_group_if_needed(
+                            flist, Path(mtd) / f"merged_{slot}.ogg", tools
+                        )
+                    elif flist:
+                        merged_stems[slot] = flist[0]
+                info = build_atm_and_preview(
+                    audio_source=src_dir,
+                    out_atm=atm_out,
+                    out_preview=prev_out,
+                    duration_sec=chart.get_duration_ms() / 1000.0 + 3.0,
+                    preview_start_ms=prev_ms,
+                    explicit_stems=merged_stems if merged_stems else None,
+                )
             print(f"[OK] Built ATM: {info['atm']} (stems: {info['stems_used']})")
             if info["preview"]:
                 print(f"[OK] Built Preview: {info['preview']}")

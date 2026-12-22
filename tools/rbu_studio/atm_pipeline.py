@@ -306,36 +306,66 @@ def detect_audio_tools(extra_dirs: Optional[List[Path]] = None) -> Dict[str, Opt
     }
 
 
-def discover_audio_stems(folder: Path) -> Dict[int, Path]:
+def discover_audio_stem_groups(folder: Path) -> Dict[int, List[Path]]:
     """
-    Match audio files in a Clone Hero / YARG folder to RBU's 5 stem slots:
+    Group ALL matching audio stems per RBU slot (handles GH5/RB multi-drum stems
+    like drums_1.opus + drums_2.opus + drums_3.opus + drums_4.opus cleanly!).
       0=Drums, 1=Bass, 2=Guitar, 3=Vocals, 4=Fill/Backing
-    If only a single song audio file exists (e.g. song.ogg or track.mp3),
-    assigns it to slot 4 (backing) so it plays cleanly on all tracks.
     """
-    stems: Dict[int, Path] = {}
+    groups: Dict[int, List[Path]] = {}
     if not folder.is_dir():
         if folder.is_file() and folder.suffix.lower() in AUDIO_EXTS:
-            return {4: folder}
-        return stems
+            return {4: [folder]}
+        return groups
 
     audio_files = [
         f for f in sorted(folder.iterdir())
         if f.is_file() and f.suffix.lower() in AUDIO_EXTS and not f.stem.lower().endswith("_preview")
     ]
     if len(audio_files) == 1:
-        return {4: audio_files[0]}
+        return {4: [audio_files[0]]}
 
     for f in audio_files:
         low = f.stem.lower()
+        matched = False
         for slot, keywords in STEM_PATTERNS.items():
-            if slot not in stems and any(kw in low for kw in keywords):
-                stems[slot] = f
+            if any(kw in low for kw in keywords):
+                groups.setdefault(slot, []).append(f)
+                matched = True
                 break
+        if not matched:
+            groups.setdefault(4, []).append(f)
 
-    if not stems and audio_files:
-        stems[4] = audio_files[0]
-    return stems
+    if not groups and audio_files:
+        groups[4] = [audio_files[0]]
+    return groups
+
+
+def discover_audio_stems(folder: Path) -> Dict[int, Path]:
+    """Return single primary file per slot (for callers expecting 1 path/slot)."""
+    groups = discover_audio_stem_groups(folder)
+    return {k: v[0] for k, v in groups.items() if v}
+
+
+def merge_stem_group_if_needed(files: List[Path], out_path: Path, tools: Dict[str, Optional[str]]) -> Path:
+    """If a slot has multiple files (e.g. drums_1..4.opus), mix them into one clean file via ffmpeg."""
+    if len(files) == 1:
+        return files[0]
+    ffmpeg = tools.get("ffmpeg")
+    if not ffmpeg:
+        return files[0]
+    cmd = [ffmpeg, "-y"]
+    for f in files:
+        cmd.extend(["-i", str(f)])
+    fc = f"amix=inputs={len(files)}:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.95"
+    cmd.extend(["-filter_complex", fc, "-c:a", "libvorbis", "-q:a", "5", str(out_path)])
+    r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if r.returncode != 0 or not out_path.is_file():
+        wav_fb = out_path.with_suffix(".wav")
+        cmd[-4:] = [str(wav_fb)]
+        subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        return wav_fb
+    return out_path
 
 
 def _write_silent_wav(path: Path, duration_sec: float, sample_rate: int = 44100, channels: int = 1) -> None:

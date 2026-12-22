@@ -310,14 +310,18 @@ def _extract_track_difficulties_from_midi(
     diff_gems: List[List[Gem]] = [[], [], [], []]
     diff_solos: List[List[Solo]] = [[], [], [], []]
 
-    # Check if track has standard RB/Festival difficulty notes (60..100)
-    has_rb_lanes = any(
-        any(base <= p <= base + 4 for base in RB_DIFF_BASES) for _, _, p in spans
-    )
+    # Distinguish Fortnite Festival 4-lane vocals (only 60..63, 72..75, 84..87, 96..99)
+    # from standard Rock Band / GH pitched vocals (chromatic pitches across 36..84).
+    rb_lane_pitches = {b + k for b in RB_DIFF_BASES for k in range(5)}
+    if is_vocals:
+        non_lane_vocal_notes = [p for _, _, p in spans if 36 <= p <= 83 and p not in rb_lane_pitches]
+        has_rb_lanes = (len(non_lane_vocal_notes) == 0) and any(p in rb_lane_pitches for _, _, p in spans)
+    else:
+        has_rb_lanes = any(p in rb_lane_pitches for _, _, p in spans)
 
     if is_vocals and not has_rb_lanes:
         # Pitched vocal track (MIDI notes 36..84): map melodic pitch contour to 4 RBU lanes!
-        vocal_notes = [(st, dur, p) for st, dur, p in spans if 36 <= p <= 90]
+        vocal_notes = [(st, dur, p) for st, dur, p in spans if 36 <= p <= 84]
         if vocal_notes:
             pitches = [p for _, _, p in vocal_notes]
             p_min, p_max = min(pitches), max(pitches)
