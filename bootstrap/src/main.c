@@ -127,7 +127,7 @@ static int bootstrap_thread(SceSize args, void *argp) {
   (void)argp;
 
   k_log_reset();
-  k_log_str("=== UDBootstrap v2.4.3-fork ===\n");
+  k_log_str("=== UDBootstrap v2.4.4-fork ===\n");
   k_log_pair("Plugin dir: ", g_plugin_dir);
 
   // Wait politely (10ms interval, up to 15s) for Rock Band Unplugged main module.

@@ -53,16 +53,20 @@ static char last_file[MAX_FILE_PATH_LEN] __attribute__((aligned(4)));
 static void *fixed_heap __attribute__((aligned(4))) = NULL;
 static size_t fixed_heap_size = 0;
 static uint8_t **g_safe_dict_table __attribute__((aligned(4))) = NULL;
+static uint32_t *g_safe_dict_aux2 __attribute__((aligned(4))) = NULL;
+static uint32_t *g_safe_dict_aux3 __attribute__((aligned(4))) = NULL;
 static uint32_t g_safe_dict_cap = 0;
 static char g_tagged_titles[MAX_CUSTOMS][64] __attribute__((aligned(4)));
 static char g_tagged_artists[MAX_CUSTOMS][64] __attribute__((aligned(4)));
 static BumpAllocator allocator __attribute__((aligned(4)));
 static CustomManager custom_man __attribute__((aligned(4)));
 static int g_using_disc_template = 0;
+static volatile int g_customs_injected = 0;
+static int g_orig_song_count = -1;
+static int g_orig_text_count = -1;
 
 static const char *DISC_TEMPLATE_BEATMATCH = "disc0:/PSP_GAME/USRDIR/MUSIC/AQUALUNG/BEATMATCH.STR";
 static const char *DISC_TEMPLATE_PREVIEW   = "disc0:/PSP_GAME/USRDIR/MUSIC/AQUALUNG/AQUALUNG_PREVIEW.AT3";
-static const char g_synth_dlc_tag[]        = "2009-09-29-18-01";
 
 static int main_init(void);
 
@@ -467,6 +471,14 @@ static int file_exists_stat(const char *path) {
 static int (*npdrm_sceIoOpenAsync)(const char *filename, int flags, int mode) = NULL;
 static int (*orig_sceIoOpen)(const char *filename, int flags, int mode) = NULL;
 static int (*orig_sceIoGetstat)(const char *filename, SceIoStat *stat) = NULL;
+static int (*orig_sceIoDopen)(const char *dirname) = NULL;
+static int (*orig_sceIoIoctl)(SceUID fd, unsigned int cmd, void *indata, int inlen, void *outdata, int outlen) = NULL;
+static int (*orig_sceIoIoctlAsync)(SceUID fd, unsigned int cmd, void *indata, int inlen, void *outdata, int outlen) = NULL;
+static int (*orig_sceNpDrmEdataSetupKey)(SceUID fd) = NULL;
+static SceOff (*orig_sceNpDrmEdataGetDataSize)(SceUID fd) = NULL;
+static int (*orig_sceNpDrmOpen)(const char *path, int flags, SceMode mode, int type, void *buf, int unk) = NULL;
+static SceUID g_plain_bm_fd = -1;
+static SceOff g_plain_bm_size = 0;
 
 static const char *resolve_custom_io_path(const char *filename, char *buf, size_t buf_size,
                                           int log_tag, int *out_is_custom, int *out_strip_npdrm) {
@@ -520,16 +532,25 @@ static const char *resolve_custom_io_path(const char *filename, char *buf, size_
     }
     return target;
   } else if (ends_with_ci(filename, "_PREVIEW.AT3")) {
+    const char *target = NULL;
     if (paths->preview_name[0] != '\0' &&
-        build_custom_file_path(paths, paths->preview_name, buf, buf_size) == 0 &&
-        file_exists_stat(buf)) {
-      return buf;
+        build_custom_file_path(paths, paths->preview_name, buf, buf_size) == 0) {
+      target = buf;
+    } else if (!g_using_disc_template && custom_man.shared_preview_path[0] != '\0') {
+      target = custom_man.shared_preview_path;
+    } else {
+      target = DISC_TEMPLATE_PREVIEW;
     }
-    if (!g_using_disc_template && custom_man.shared_preview_path[0] != '\0') {
-      return custom_man.shared_preview_path;
+    if (out_strip_npdrm && !ends_with_ci(target, ".EDAT")) {
+      *out_strip_npdrm = 1;
     }
-    return DISC_TEMPLATE_PREVIEW;
-  } else if (g_using_disc_template && log_tag) {
+    if (log_tag == 1 || (log_tag && g_config.debug_dump)) {
+      ud_log("VFS[%s] PREVIEW (%s) -> %s",
+             log_tag == 1 ? "openAsync" : (log_tag == 2 ? "open" : "stat"),
+             custom_name, target);
+    }
+    return target;
+  } else if (log_tag) {
     ud_log("VFS[%s] OTHER (%s) -> %s",
            log_tag == 1 ? "openAsync" : (log_tag == 2 ? "open" : "stat"),
            custom_name, filename);
@@ -548,7 +569,7 @@ static int snoop_open_async(const char *filename, int flags, int mode) {
   if (filename) {
     int is_custom = 0;
     open_path = resolve_custom_io_path(filename, redirect_buf, sizeof(redirect_buf), 1, &is_custom, &strip_npdrm);
-    if (strip_npdrm) {
+    if (strip_npdrm && (flags & 0x40000000)) {
       ud_log("  [0-DLC] openAsync flags=0x%08X -> 0x%08X (plain disc0)",
              (unsigned int)flags, (unsigned int)(flags & ~0x40000000));
       flags &= ~0x40000000;
@@ -566,26 +587,37 @@ static int snoop_open_async(const char *filename, int flags, int mode) {
         // to menu previews / jukebox tracks so stock disc/menu songs never inherit a custom chart.
         last_file[0] = '\0';
       }
+    }
 
-      if (g_config.debug_dump && music_open_logs < 30 && strcmp(filename, last_logged_music) != 0) {
-        strncpy(last_logged_music, filename, sizeof(last_logged_music) - 1);
-        last_logged_music[sizeof(last_logged_music) - 1] = '\0';
-        music_open_logs++;
-        ud_log("  [IO_ASYNC #%d] %s", music_open_logs, filename);
+    if (g_config.debug_dump && is_music && music_open_logs < 25 && strcmp(filename, last_logged_music) != 0) {
+      strncpy(last_logged_music, filename, sizeof(last_logged_music) - 1);
+      last_logged_music[sizeof(last_logged_music) - 1] = '\0';
+      music_open_logs++;
+      ud_log("  [IO_ASYNC #%d] flags=0x%08X %s -> %s",
+             music_open_logs, (unsigned int)flags, filename, open_path);
+    }
+  }
+  int ret = npdrm_sceIoOpenAsync(open_path, flags, mode);
+  if (strip_npdrm && ret >= 0 && open_path && ends_with_ci(open_path, "BEATMATCH.STR")) {
+    g_plain_bm_fd = ret;
+    if (g_plain_bm_size <= 0) {
+      SceIoStat st;
+      if (sceIoGetstat(open_path, &st) >= 0) {
+        g_plain_bm_size = st.st_size;
       }
     }
   }
-  return npdrm_sceIoOpenAsync(open_path, flags, mode);
+  return ret;
 }
 
 static int h_sceIoOpen(const char *filename, int flags, int mode) {
   char redirect_buf[MAX_FILE_PATH_LEN];
   const char *open_path = filename;
+  int strip_npdrm = 0;
   if (filename) {
     int is_custom = 0;
-    int strip_npdrm = 0;
     open_path = resolve_custom_io_path(filename, redirect_buf, sizeof(redirect_buf), 2, &is_custom, &strip_npdrm);
-    if (strip_npdrm) {
+    if (strip_npdrm && (flags & 0x40000000)) {
       ud_log("  [0-DLC] open flags=0x%08X -> 0x%08X (plain disc0)",
              (unsigned int)flags, (unsigned int)(flags & ~0x40000000));
       flags &= ~0x40000000;
@@ -596,7 +628,11 @@ static int h_sceIoOpen(const char *filename, int flags, int mode) {
       last_file[MAX_FILE_PATH_LEN - 1] = '\0';
     }
   }
-  return orig_sceIoOpen(open_path, flags, mode);
+  int ret = orig_sceIoOpen(open_path, flags, mode);
+  if (strip_npdrm && ret >= 0 && open_path && ends_with_ci(open_path, "BEATMATCH.STR")) {
+    g_plain_bm_fd = ret;
+  }
+  return ret;
 }
 
 static int h_sceIoGetstat(const char *filename, SceIoStat *stat) {
@@ -604,8 +640,71 @@ static int h_sceIoGetstat(const char *filename, SceIoStat *stat) {
   const char *stat_path = filename;
   if (filename) {
     stat_path = resolve_custom_io_path(filename, redirect_buf, sizeof(redirect_buf), 3, NULL, NULL);
+    if (g_using_disc_template && stat_path == filename &&
+        (ends_with_ci(filename, "/MUSIC") || ends_with_ci(filename, "/MUSIC/"))) {
+      stat_path = (custom_man.custom_count > 0) ? custom_man.paths[0].folder_dir : g_plugin_dir;
+    }
   }
   return orig_sceIoGetstat(stat_path, stat);
+}
+
+static int h_sceIoDopen(const char *dirname) {
+  const char *target = dirname;
+  if (dirname && ends_with_ci(dirname, "PREVIEW_CACHE")) {
+    // Returning to menu/song-select: clear any latched custom BEATMATCH path
+    last_file[0] = '\0';
+    g_plain_bm_fd = -1;
+  }
+  if (g_using_disc_template && g_customs_injected && dirname &&
+      (ends_with_ci(dirname, "/MUSIC") || ends_with_ci(dirname, "/MUSIC/"))) {
+    target = (custom_man.custom_count > 0) ? custom_man.paths[0].folder_dir : g_plugin_dir;
+  }
+  return orig_sceIoDopen(target);
+}
+
+static int h_sceIoIoctl(SceUID fd, unsigned int cmd, void *indata, int inlen, void *outdata, int outlen) {
+  if (g_plain_bm_fd >= 0 && fd == g_plain_bm_fd &&
+      (cmd == 0x04100001U || cmd == 0x04100002U)) {
+    ud_log("  [0-DLC] ioctl(fd=%d, cmd=0x%08X) -> bypassed (0)", (int)fd, cmd);
+    return 0;
+  }
+  int ret = orig_sceIoIoctl(fd, cmd, indata, inlen, outdata, outlen);
+  if (g_plain_bm_fd >= 0 && fd == g_plain_bm_fd) {
+    ud_log("  [0-DLC] ioctl(fd=%d, cmd=0x%08X) ret=0x%08X", (int)fd, cmd, (unsigned int)ret);
+  }
+  return ret;
+}
+
+static int h_sceIoIoctlAsync(SceUID fd, unsigned int cmd, void *indata, int inlen, void *outdata, int outlen) {
+  int ret = orig_sceIoIoctlAsync(fd, cmd, indata, inlen, outdata, outlen);
+  if (g_plain_bm_fd >= 0 && fd == g_plain_bm_fd) {
+    ud_log("  [0-DLC] ioctlAsync(fd=%d, cmd=0x%08X) ret=0x%08X", (int)fd, cmd, (unsigned int)ret);
+  }
+  return ret;
+}
+
+static int h_sceNpDrmEdataSetupKey(SceUID fd) {
+  if (g_plain_bm_fd >= 0 && fd == g_plain_bm_fd) {
+    ud_log("  [0-DLC] sceNpDrmEdataSetupKey(fd=%d) -> bypassed (0, plain disc0)", (int)fd);
+    return 0;
+  }
+  int ret = orig_sceNpDrmEdataSetupKey(fd);
+  ud_log("  [NPDRM] EdataSetupKey(fd=%d) ret=0x%08X", (int)fd, (unsigned int)ret);
+  return ret;
+}
+
+static SceOff h_sceNpDrmEdataGetDataSize(SceUID fd) {
+  if (g_plain_bm_fd >= 0 && fd == g_plain_bm_fd && g_plain_bm_size > 0) {
+    ud_log("  [0-DLC] sceNpDrmEdataGetDataSize(fd=%d) -> %u B (plain disc0)",
+           (int)fd, (unsigned int)g_plain_bm_size);
+    return g_plain_bm_size;
+  }
+  return orig_sceNpDrmEdataGetDataSize(fd);
+}
+
+static int h_sceNpDrmOpen(const char *path, int flags, SceMode mode, int type, void *buf, int unk) {
+  ud_log("  [NPDRM] sceNpDrmOpen('%s', flags=0x%08X)", path ? path : "(null)", (unsigned int)flags);
+  return orig_sceNpDrmOpen(path, flags, mode, type, buf, unk);
 }
 
 typedef struct {
@@ -622,8 +721,14 @@ typedef struct {
 static void install_io_vfs_hooks(uint32_t stub_open_async) {
   uint32_t stub_open = 0;
   uint32_t stub_getstat = 0;
+  uint32_t stub_dopen = 0;
+  uint32_t stub_ioctl = 0;
+  uint32_t stub_ioctl_async = 0;
+  uint32_t stub_npdrm_setup = 0;
+  uint32_t stub_npdrm_size = 0;
+  uint32_t stub_npdrm_open = 0;
 
-  // Locate the game's IoFileMgrForUser stub table and verify against known sceIoOpenAsync stub
+  // Locate the game's IoFileMgrForUser and scePspNpDrm_user stub tables
   for (uint32_t addr = 0x08AE0000U; addr < 0x08B60000U; addr += 4) {
     const PSPStubTable *t = (const PSPStubTable *)addr;
     if (!IS_VALID_USER_PTR((uint32_t)t->libname) ||
@@ -634,40 +739,69 @@ static void install_io_vfs_hooks(uint32_t stub_open_async) {
     if (t->len < 5 || t->len > 8 || t->stubcount == 0 || t->stubcount > 64) {
       continue;
     }
-    if (strcmp(t->libname, "IoFileMgrForUser") != 0) {
-      continue;
-    }
-
-    int verified = 0;
-    uint32_t found_open = 0;
-    uint32_t found_getstat = 0;
-    for (uint16_t k = 0; k < t->stubcount; k++) {
-      uint32_t nid = t->nidtable[k];
-      uint32_t stub_addr = t->stubtable + (uint32_t)k * 8U;
-      if (nid == 0x89AA9906U && stub_addr == stub_open_async) {
-        verified = 1;
-      } else if (nid == 0x109F50BCU) {
-        found_open = stub_addr;
-      } else if (nid == 0xACE946E8U) {
-        found_getstat = stub_addr;
+    if (strcmp(t->libname, "IoFileMgrForUser") == 0) {
+      int verified = 0;
+      uint32_t found_open = 0, found_getstat = 0, found_dopen = 0, found_ioctl = 0, found_ioctla = 0;
+      for (uint16_t k = 0; k < t->stubcount; k++) {
+        uint32_t nid = t->nidtable[k];
+        uint32_t stub_addr = t->stubtable + (uint32_t)k * 8U;
+        if (nid == 0x89AA9906U && stub_addr == stub_open_async) {
+          verified = 1;
+        } else if (nid == 0x109F50BCU) {
+          found_open = stub_addr;
+        } else if (nid == 0xACE946E8U) {
+          found_getstat = stub_addr;
+        } else if (nid == 0xB29DDF9CU) {
+          found_dopen = stub_addr;
+        } else if (nid == 0x63632449U) {
+          found_ioctl = stub_addr;
+        } else if (nid == 0xE95A012BU) {
+          found_ioctla = stub_addr;
+        }
       }
-    }
-
-    if (verified) {
-      stub_open = found_open;
-      stub_getstat = found_getstat;
-      break;
+      if (verified) {
+        stub_open = found_open;
+        stub_getstat = found_getstat;
+        stub_dopen = found_dopen;
+        stub_ioctl = found_ioctl;
+        stub_ioctl_async = found_ioctla;
+      }
+    } else if (strcmp(t->libname, "scePspNpDrm_user") == 0 ||
+               strcmp(t->libname, "sceNpDrm") == 0) {
+      for (uint16_t k = 0; k < t->stubcount; k++) {
+        uint32_t nid = t->nidtable[k];
+        uint32_t stub_addr = t->stubtable + (uint32_t)k * 8U;
+        if (nid == 0x08D98894U) {
+          stub_npdrm_setup = stub_addr;
+        } else if (nid == 0x219EF5CCU) {
+          stub_npdrm_size = stub_addr;
+        } else if (nid == 0x275987D1U) {
+          stub_npdrm_open = stub_addr;
+        }
+      }
     }
   }
 
   uint32_t jal_oa = MAKE_CALL(stub_open_async);
   uint32_t jal_o  = stub_open ? MAKE_CALL(stub_open) : 0;
   uint32_t jal_gs = stub_getstat ? MAKE_CALL(stub_getstat) : 0;
+  uint32_t jal_do = stub_dopen ? MAKE_CALL(stub_dopen) : 0;
+  uint32_t jal_io = stub_ioctl ? MAKE_CALL(stub_ioctl) : 0;
+  uint32_t jal_ia = stub_ioctl_async ? MAKE_CALL(stub_ioctl_async) : 0;
+  uint32_t jal_ns = stub_npdrm_setup ? MAKE_CALL(stub_npdrm_setup) : 0;
+  uint32_t jal_nz = stub_npdrm_size ? MAKE_CALL(stub_npdrm_size) : 0;
+  uint32_t jal_no = stub_npdrm_open ? MAKE_CALL(stub_npdrm_open) : 0;
 
-  if (stub_open)    orig_sceIoOpen = (int (*)(const char *, int, int))stub_open;
-  if (stub_getstat) orig_sceIoGetstat = (int (*)(const char *, SceIoStat *))stub_getstat;
+  if (stub_open)        orig_sceIoOpen = (int (*)(const char *, int, int))stub_open;
+  if (stub_getstat)     orig_sceIoGetstat = (int (*)(const char *, SceIoStat *))stub_getstat;
+  if (stub_dopen)       orig_sceIoDopen = (int (*)(const char *))stub_dopen;
+  if (stub_ioctl)       orig_sceIoIoctl = (int (*)(SceUID, unsigned int, void *, int, void *, int))stub_ioctl;
+  if (stub_ioctl_async) orig_sceIoIoctlAsync = (int (*)(SceUID, unsigned int, void *, int, void *, int))stub_ioctl_async;
+  if (stub_npdrm_setup) orig_sceNpDrmEdataSetupKey = (int (*)(SceUID))stub_npdrm_setup;
+  if (stub_npdrm_size)  orig_sceNpDrmEdataGetDataSize = (SceOff (*)(SceUID))stub_npdrm_size;
+  if (stub_npdrm_open)  orig_sceNpDrmOpen = (int (*)(const char *, int, SceMode, int, void *, int))stub_npdrm_open;
 
-  int cnt_oa = 0, cnt_o = 0, cnt_gs = 0;
+  int cnt_oa = 0, cnt_o = 0, cnt_gs = 0, cnt_do = 0, cnt_io = 0, cnt_ia = 0, cnt_ns = 0, cnt_nz = 0, cnt_no = 0;
   uint32_t scan_end = (stub_open_async > 0x08804000U && stub_open_async < 0x08B50000U)
                         ? (stub_open_async & ~0xFFFU)
                         : 0x08B30000U;
@@ -683,12 +817,29 @@ static void install_io_vfs_hooks(uint32_t stub_open_async) {
     } else if (jal_gs && ins == jal_gs) {
       _sw(MAKE_CALL(&h_sceIoGetstat), pc);
       cnt_gs++;
+    } else if (jal_do && ins == jal_do) {
+      _sw(MAKE_CALL(&h_sceIoDopen), pc);
+      cnt_do++;
+    } else if (jal_io && ins == jal_io) {
+      _sw(MAKE_CALL(&h_sceIoIoctl), pc);
+      cnt_io++;
+    } else if (jal_ia && ins == jal_ia) {
+      _sw(MAKE_CALL(&h_sceIoIoctlAsync), pc);
+      cnt_ia++;
+    } else if (jal_ns && ins == jal_ns) {
+      _sw(MAKE_CALL(&h_sceNpDrmEdataSetupKey), pc);
+      cnt_ns++;
+    } else if (jal_nz && ins == jal_nz) {
+      _sw(MAKE_CALL(&h_sceNpDrmEdataGetDataSize), pc);
+      cnt_nz++;
+    } else if (jal_no && ins == jal_no) {
+      _sw(MAKE_CALL(&h_sceNpDrmOpen), pc);
+      cnt_no++;
     }
   }
 
-  ud_log("VFS hooks installed: openAsync=%d open=%d getstat=%d (stubs 0x%08X / 0x%08X / 0x%08X)",
-         cnt_oa, cnt_o, cnt_gs,
-         (unsigned int)stub_open_async, (unsigned int)stub_open, (unsigned int)stub_getstat);
+  ud_log("VFS hooks: openAsync=%d open=%d stat=%d dopen=%d ioctl=%d ioctlA=%d npdrm(setup=%d,size=%d,open=%d)",
+         cnt_oa, cnt_o, cnt_gs, cnt_do, cnt_io, cnt_ia, cnt_ns, cnt_nz, cnt_no);
 }
 
 static int is_printable_cstr(uint32_t addr, int max_check) {
@@ -790,12 +941,16 @@ static const SongInfo *select_song_info_template(int orig_count) {
       uint32_t dlc_ptr = *(const uint32_t *)((const uint8_t *)si + 0x108);
 
       if ((flags & 0x0080U) != 0U) {
-        // Baked-in DLC SongInfo entry (exists in RAM even when 0 DLC files are on MS0!)
+        // Baked-in DLC SongInfo entry
         if (!dlc_tmpl || IS_VALID_USER_PTR(dlc_ptr)) {
           dlc_tmpl = si;
         }
-      } else if (!disc_tmpl) {
-        disc_tmpl = si;
+      } else {
+        if (!disc_tmpl ||
+            (IS_VALID_USER_PTR(si->internal_name_1) &&
+             stricmp_fixed(si->internal_name_1, "aqualung", 16) == 0)) {
+          disc_tmpl = si;
+        }
       }
     }
   }
@@ -822,30 +977,62 @@ static const SongInfo *select_song_info_template(int orig_count) {
   return chosen;
 }
 
-static int (*verify_files)(uint32_t *param_1, uint32_t *param_2) = NULL;
-static int h_verify_files(uint32_t *param_1, uint32_t *param_2) {
-  static int orig_count = -1;
-  static int orig_text_count = -1;
+static int inject_custom_songs_into_tables(const char *trigger);
+
+static int (*orig_load_songs)(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t t0) = NULL;
+static int h_load_disc_songs_1(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t t0) {
+  int ret = orig_load_songs(a0, a1, a2, a3, t0);
+  inject_custom_songs_into_tables("0-DLC sync @08A2E6E8");
+  return ret;
+}
+
+static int inject_custom_songs_into_tables(const char *trigger) {
   static uint32_t active_dict_slot = 0;
   static int dict_logged = 0;
   static int dict_warned = 0;
 
-  if (orig_count == -1) {
-    orig_count = (int)_lw(g_profile.song_count1_addr);
-    orig_text_count = (int)_lw(g_profile.dict_count_addr);
-    ud_log("h_verify_files: orig_songs=%d orig_dict=%d customs=%u (free=%u KB)",
-           orig_count, orig_text_count, (unsigned int)custom_man.custom_count,
-           (unsigned int)(sceKernelMaxFreeMemSize() / 1024U));
-
-    if (g_config.debug_dump) {
-      ud_log_hex_words("DICT_AREA", g_profile.dict_addr - 0x10, 48);
-      probe_song_info_diff(orig_count);
-    }
-  }
-
   const uint32_t custom_count = custom_man.custom_count;
   if (custom_count == 0) {
-    return verify_files(param_1, param_2);
+    return 0;
+  }
+
+  // Resolve SongManager dynamically from 0x08C0B65C (fallback to static profile addresses)
+  uint32_t song_mgr = *(volatile uint32_t *)0x08C0B65CU;
+  uint32_t sc1_addr = g_profile.song_count1_addr;
+  uint32_t sc2_addr = g_profile.song_count2_addr;
+  uint32_t table_base = g_profile.song_info_last_addr - 111U * (uint32_t)sizeof(SongInfo);
+  if (IS_VALID_USER_PTR(song_mgr)) {
+    sc2_addr = song_mgr;
+    sc1_addr = song_mgr + 0x30U;
+    table_base = song_mgr + 0x20U;
+  }
+
+  int cur_sc = (int)_lw(sc1_addr);
+  int cur_dc = (int)_lw(g_profile.dict_count_addr);
+  if (cur_sc <= 0 || cur_sc > 256 || cur_dc <= 100 || cur_dc > 4096) {
+    return 0;
+  }
+
+  // Fast path: already injected for the current table state (verify_files is called in a loop!)
+  if (g_customs_injected &&
+      (uint32_t)cur_sc == (uint32_t)g_orig_song_count + custom_count + 1U) {
+    return 1;
+  }
+
+  // Capture (or re-capture if the game rebuilt its SongManager table) original counts
+  g_orig_song_count = cur_sc;
+  g_orig_text_count = cur_dc;
+  uint8_t dlc_flag = *(volatile uint8_t *)0x08B83281U;
+  ud_log("inject_song_list (%s): mgr=0x%08X sc1=%d sc2=%d orig_dict=%d customs=%u dlc_flag=%u (free=%u KB)",
+         trigger ? trigger : "?",
+         (unsigned int)song_mgr,
+         g_orig_song_count, (int)_lw(sc2_addr), g_orig_text_count, (unsigned int)custom_count,
+         (unsigned int)dlc_flag,
+         (unsigned int)(sceKernelMaxFreeMemSize() / 1024U));
+
+  if (g_config.debug_dump) {
+    ud_log_hex_words("DICT_AREA", g_profile.dict_addr - 0x10, 48);
+    probe_song_info_diff(g_orig_song_count);
   }
 
   // Re-validate cached slot or resolve active dictionary (supports EN/FR/GE/IT/SP)
@@ -865,7 +1052,7 @@ static int h_verify_files(uint32_t *param_1, uint32_t *param_2) {
                  : 0U);
       ud_log_hex_words("DICT_AREA", g_profile.dict_addr - 0x10, 48);
     }
-    return verify_files(param_1, param_2);
+    return 0;
   }
 
   uint8_t ***dictionary = (uint8_t ***)(active_dict_slot);
@@ -879,67 +1066,111 @@ static int h_verify_files(uint32_t *param_1, uint32_t *param_2) {
            (unsigned int)active_dict_slot, (unsigned int)table_ptr, s0, s1);
   }
 
-  // Relocate dictionary pointer table to a dedicated safe buffer so appending up to
-  // MAX_CUSTOMS songs never overflows into adjacent game memory.
+  // Relocate ALL THREE parallel dictionary tables (d1 @ slot+0x00, d2 @ slot+0x30,
+  // d3 @ slot+0x60) to dedicated zero-initialized buffers. Without relocating d2 & d3,
+  // custom dictionary indices (e.g. 363 in 0-DLC mode or 535 with 2+ customs) read past
+  // the end of d2/d3 directly into dlmalloc's next-chunk header (0x5B1 / 0x165E1) and
+  // dereference it as a pointer, causing an instant PSP freeze/shutdown in Quickplay!
   uint8_t **dict_table = *dictionary;
-  if (orig_text_count > 0 && orig_text_count <= 4096) {
-    uint32_t needed_entries = (uint32_t)orig_text_count + custom_count * 2U + 16U;
+  if (g_orig_text_count > 0 && g_orig_text_count <= 4096) {
+    uint32_t needed_entries = (uint32_t)g_orig_text_count + custom_count * 2U + 16U;
     if (!g_safe_dict_table || g_safe_dict_cap < needed_entries) {
-      if (g_safe_dict_table) {
-        psp_free(g_safe_dict_table);
-        g_safe_dict_table = NULL;
-        g_safe_dict_cap = 0;
-      }
+      if (g_safe_dict_table) { psp_free(g_safe_dict_table); g_safe_dict_table = NULL; }
+      if (g_safe_dict_aux2)  { psp_free(g_safe_dict_aux2);  g_safe_dict_aux2  = NULL; }
+      if (g_safe_dict_aux3)  { psp_free(g_safe_dict_aux3);  g_safe_dict_aux3  = NULL; }
+      g_safe_dict_cap = 0;
+
       g_safe_dict_table = (uint8_t **)psp_malloc(needed_entries * sizeof(uint8_t *));
+      g_safe_dict_aux2  = (uint32_t *)psp_malloc(needed_entries * sizeof(uint32_t));
+      g_safe_dict_aux3  = (uint32_t *)psp_malloc(needed_entries * sizeof(uint32_t));
       if (g_safe_dict_table) {
         g_safe_dict_cap = needed_entries;
-        ud_log("Allocated safe dictionary table: %u entries @ 0x%08X",
-               (unsigned int)needed_entries, (unsigned int)g_safe_dict_table);
+        ud_log("Allocated safe dictionary tables (d1/d2/d3): %u entries @ 0x%08X / 0x%08X / 0x%08X",
+               (unsigned int)needed_entries,
+               (unsigned int)g_safe_dict_table,
+               (unsigned int)g_safe_dict_aux2,
+               (unsigned int)g_safe_dict_aux3);
       }
     }
     if (g_safe_dict_table && dict_table != g_safe_dict_table) {
-      memcpy(g_safe_dict_table, dict_table, (size_t)orig_text_count * sizeof(uint8_t *));
+      memset(g_safe_dict_table, 0, needed_entries * sizeof(uint8_t *));
+      memcpy(g_safe_dict_table, dict_table, (size_t)g_orig_text_count * sizeof(uint8_t *));
       *dictionary = g_safe_dict_table;
       dict_table = g_safe_dict_table;
     }
-  }
-
-  const SongInfo *tmpl = select_song_info_template(orig_count);
-  // Resolve true base of SongInfo[] safely so appending works for ANY orig_count (0..71 DLCs!)
-  uint32_t stride = (uint32_t)sizeof(SongInfo);
-  uint32_t table_base = g_profile.song_info_last_addr - 111U * stride;
-  SongInfo *song_info = (SongInfo *)(g_profile.song_info_last_addr);
-  if (orig_count >= 1 && orig_count <= 256 && IS_VALID_USER_PTR(table_base)) {
-    const SongInfo *probe = (const SongInfo *)(table_base + stride); // slot 1 ("abc")
-    if (IS_VALID_USER_PTR(probe->internal_name_1) &&
-        stricmp_fixed(probe->internal_name_1, "abc", 4) == 0) {
-      song_info = (SongInfo *)(table_base + (uint32_t)(orig_count - 1) * stride);
+    uint32_t **slot_d2 = (uint32_t **)(active_dict_slot + 0x30U);
+    if (g_safe_dict_aux2 && IS_VALID_USER_PTR((uint32_t)(*slot_d2)) && *slot_d2 != g_safe_dict_aux2) {
+      memset(g_safe_dict_aux2, 0, needed_entries * sizeof(uint32_t));
+      memcpy(g_safe_dict_aux2, *slot_d2, (size_t)g_orig_text_count * sizeof(uint32_t));
+      *slot_d2 = g_safe_dict_aux2;
+    }
+    uint32_t **slot_d3 = (uint32_t **)(active_dict_slot + 0x60U);
+    if (g_safe_dict_aux3 && IS_VALID_USER_PTR((uint32_t)(*slot_d3)) && *slot_d3 != g_safe_dict_aux3) {
+      memset(g_safe_dict_aux3, 0, needed_entries * sizeof(uint32_t));
+      memcpy(g_safe_dict_aux3, *slot_d3, (size_t)g_orig_text_count * sizeof(uint32_t));
+      *slot_d3 = g_safe_dict_aux3;
     }
   }
+
+  // If 0 official DLCs exist in MUSIC/, ensure the engine's DLC-enabled byte (0x08B83281) is 1
+  if (*(volatile uint8_t *)0x08B83281U == 0U) {
+    *(volatile uint8_t *)0x08B83281U = 1U;
+    ud_log("Enabled engine DLC visibility flag @ 0x08B83281 (0 -> 1) for 0-DLC mode");
+  }
+
+  const SongInfo *tmpl = select_song_info_template(g_orig_song_count);
+  uint32_t stride = (uint32_t)sizeof(SongInfo);
+
+  // Compute diff/era/genre dictionary offsets dynamically from Aqualung (always in SongInfo[0..54])!
+  // Static offsets (0x167/0x16E/0x173) only match when all official DLCs are loaded (orig_dict=533);
+  // in 0-DLC mode (orig_dict=362) those static indices point PAST the end of the dictionary!
+  uint32_t diff_off  = g_profile.diff_offset;
+  uint32_t era_off   = g_profile.era_offset;
+  uint32_t genre_off = g_profile.genre_offset;
+  for (int k = 0; k < g_orig_song_count && k < 64; k++) {
+    const SongInfo *si = (const SongInfo *)(table_base + (uint32_t)k * stride);
+    if (IS_VALID_USER_PTR(si->internal_name_1) &&
+        stricmp_fixed(si->internal_name_1, "aqualung", 16) == 0) {
+      // Aqualung is always difficulty=2, era=1 (1970s), genre=14 (Prog)
+      if (si->difficulty_id >= 2 && si->era_id >= 1 && si->genre_id >= 14) {
+        diff_off  = (uint32_t)(si->difficulty_id - 2);
+        era_off   = (uint32_t)(si->era_id - 1);
+        genre_off = (uint32_t)(si->genre_id - 14);
+        ud_log("Dynamic dict offsets from Aqualung: diff=0x%X era=0x%X genre=0x%X (orig_dict=%d)",
+               (unsigned int)diff_off, (unsigned int)era_off, (unsigned int)genre_off, g_orig_text_count);
+      }
+      break;
+    }
+  }
+
+  SongInfo *song_info = (SongInfo *)(table_base + (uint32_t)(g_orig_song_count - 1) * stride);
 
   for (uint32_t i = 0; i < custom_count; i++) {
     // Copy selected SongInfo template into next slot
     song_info += 1;
     memcpy(song_info, tmpl, sizeof(SongInfo));
 
-    // Ensure DLC path-mode flags if fallback template was a non-DLC entry
+    // Ensure exact playable & verified DLC fields:
+    //   0x018C = standard DLC flags (0x0004 | 0x0008 | 0x0080 IS_DLC | 0x0100)
+    //   0x0040 = DLC_VERIFIED_OK (normally OR'd in by verify_files @ 0x089F1B08 on success;
+    //            in true 0-DLC mode verify_files is skipped, so setting bit 6 here makes
+    //            Quickplay's filter_fn include custom songs immediately without MUSIC/!)
     uint8_t *raw = (uint8_t *)song_info;
-    if ((*(uint32_t *)(raw + 0x020) & 0x0080U) == 0U) {
-      *(uint32_t *)(raw + 0x020) |= 0x0180U;
+    uint32_t old_f = *(uint32_t *)(raw + 0x020);
+    if ((old_f & 0x0080U) == 0U) {
+      *(uint32_t *)(raw + 0x020) = 0x000001CCU;
       *(uint32_t *)(raw + 0x044) = 0xFFFFFFFFU;
       *(uint32_t *)(raw + 0x048) = 0xFFFFFFFFU;
       *(uint32_t *)(raw + 0x04C) = 0xFFFFFFFFU;
       *(uint32_t *)(raw + 0x050) = 0xFFFFFFFFU;
-      if (*(uint32_t *)(raw + 0x108) == 0U) {
-        *(uint32_t *)(raw + 0x108) = (uint32_t)g_synth_dlc_tag;
-      }
-      if (*(uint32_t *)(raw + 0x10C) == 0U) {
-        *(uint32_t *)(raw + 0x10C) = 0x00789908U;
-      }
+      *(uint32_t *)(raw + 0x108) = 0U;
+      *(uint32_t *)(raw + 0x10C) = 0x00789908U;
+    } else {
+      *(uint32_t *)(raw + 0x020) = old_f | 0x0040U;
     }
 
     const uint32_t dict_offset = 2 * i;
-    const uint32_t dict_idx = (uint32_t)orig_text_count + dict_offset;
+    const uint32_t dict_idx = (uint32_t)g_orig_text_count + dict_offset;
     CustomSong *custom = &custom_man.customs[i];
 
     // Apply optional visual badge ([CUSTOM]) in title or artist
@@ -963,9 +1194,9 @@ static int h_verify_files(uint32_t *param_1, uint32_t *param_2) {
     song_info->internal_name_2 = custom->name_internal;
     song_info->song_title_id = (int)dict_idx;
     song_info->artist_id = (int)(dict_idx + 1);
-    song_info->difficulty_id = (int)(g_profile.diff_offset + (uint32_t)custom->difficulty);
-    song_info->genre_id = (int)(g_profile.genre_offset + (uint32_t)custom->genre);
-    song_info->era_id = (int)(g_profile.era_offset + (uint32_t)custom->era);
+    song_info->difficulty_id = (int)(diff_off + (uint32_t)custom->difficulty);
+    song_info->genre_id = (int)(genre_off + (uint32_t)custom->genre);
+    song_info->era_id = (int)(era_off + (uint32_t)custom->era);
 
     TrackDifficulties track_diffs = custom->track_diffs;
     song_info->drum_diff = track_diffs.drum_diff;
@@ -975,11 +1206,19 @@ static int h_verify_files(uint32_t *param_1, uint32_t *param_2) {
     song_info->band_diff = track_diffs.band_diff;
   }
 
-  _sw((uint32_t)orig_text_count + custom_count * 2 + 1, g_profile.dict_count_addr);
+  dict_table[(uint32_t)g_orig_text_count + custom_count * 2U] = (uint8_t *)"";
+  _sw((uint32_t)g_orig_text_count + custom_count * 2 + 1, g_profile.dict_count_addr);
   // Add extra +1 so the game indexes custom songs properly
-  _sw((uint32_t)orig_count + custom_count + 1, g_profile.song_count1_addr);
-  _sw((uint32_t)orig_count + custom_count + 1, g_profile.song_count2_addr);
+  _sw((uint32_t)g_orig_song_count + custom_count + 1, sc1_addr);
+  _sw((uint32_t)g_orig_song_count + custom_count + 1, sc2_addr);
 
+  g_customs_injected = 1;
+  return 1;
+}
+
+static int (*verify_files)(uint32_t *param_1, uint32_t *param_2) = NULL;
+static int h_verify_files(uint32_t *param_1, uint32_t *param_2) {
+  inject_custom_songs_into_tables("h_verify_files");
   return verify_files(param_1, param_2);
 }
 
@@ -998,6 +1237,22 @@ static int check_song_end(SceSize args, void *argp) {
 
     if (!g_running) {
       break;
+    }
+
+    // Safety guard: re-inject if the game ever reloads its SongManager table
+    if (g_customs_injected && g_orig_song_count > 0 && custom_man.custom_count > 0) {
+      uint32_t song_mgr = *(volatile uint32_t *)0x08C0B65CU;
+      uint32_t sc1_addr = IS_VALID_USER_PTR(song_mgr) ? (song_mgr + 0x30U) : g_profile.song_count1_addr;
+      int cur_sc = (int)_lw(sc1_addr);
+      uint32_t expected_sc = (uint32_t)g_orig_song_count + custom_man.custom_count + 1U;
+      if ((uint32_t)cur_sc != expected_sc && cur_sc > 0 && cur_sc <= 256) {
+        g_customs_injected = 0;
+        inject_custom_songs_into_tables("reinject");
+      }
+    }
+
+    if (!g_config.auto_end_song) {
+      continue;
     }
 
     uint32_t game_obj = *game_obj_ptr;
@@ -1088,6 +1343,30 @@ static int main_init(void) {
   _sw(0, g_profile.hash_check_addr);
   _sw(MAKE_CALL(&h_verify_files), g_profile.jal_verify_files);
 
+    // Hook ONLY the safe post-boot 0-DLC song-list loader calls (0x08A2E6E8, 0x08A2E824).
+  // Also patch s2=0 (0x00009021) -> s2=1 (0x24120001) at 0x08A2E6F0 and 0x08A2E82C when
+  // customs exist so the state machine exits with identical has_dlc=1 state as the DLC path!
+  uint32_t disc_load_1 = g_profile.jal_verify_files - 0xDCU;  // 0x08A2E6E8
+  uint32_t disc_load_2 = g_profile.jal_verify_files + 0x60U;  // 0x08A2E824
+  if (IS_VALID_USER_PTR(disc_load_1) &&
+      (*(volatile uint32_t *)disc_load_1 & 0xFC000000U) == JAL_OPCODE) {
+    uint32_t target = JUMP_TARGET(*(volatile uint32_t *)disc_load_1);
+    uint32_t jal_ins = MAKE_CALL(target);
+    orig_load_songs = (int (*)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t))target;
+    _sw(MAKE_CALL(&h_load_disc_songs_1), disc_load_1);
+    if (*(volatile uint32_t *)(disc_load_1 + 8U) == 0x00009021U) {
+      _sw(0x24120001U, disc_load_1 + 8U); // addu s2,zero,zero -> addiu s2,zero,1
+    }
+    ud_log("Hooked 0-DLC loader @ 0x%08X (target=0x%08X, s2=1)", (unsigned int)disc_load_1, (unsigned int)target);
+    if (IS_VALID_USER_PTR(disc_load_2) && *(volatile uint32_t *)disc_load_2 == jal_ins) {
+      _sw(MAKE_CALL(&h_load_disc_songs_1), disc_load_2);
+      if (*(volatile uint32_t *)(disc_load_2 + 8U) == 0x00009021U) {
+        _sw(0x24120001U, disc_load_2 + 8U);
+      }
+      ud_log("Hooked 0-DLC loader @ 0x%08X (target=0x%08X, s2=1)", (unsigned int)disc_load_2, (unsigned int)target);
+    }
+  }
+
   // Hook all game IoFileMgrForUser calls (sceIoOpenAsync, sceIoOpen, sceIoGetstat)
   // so 2-file CUSTOMS/ folders and 0-DLC disc0 redirection work transparently!
   install_io_vfs_hooks(stub_open_async);
@@ -1101,7 +1380,7 @@ static int main_init(void) {
   init_custom_manager(&custom_man);
   discover_customs(&custom_man);
 
-  if (g_config.auto_end_song) {
+  if (g_config.auto_end_song || custom_man.custom_count > 0) {
     g_end_song_thid = sceKernelCreateThread("end_song_thrd", check_song_end, 64, 0x1000, 0, NULL);
     if (g_end_song_thid >= 0) {
       sceKernelStartThread(g_end_song_thid, 0, NULL);
@@ -1212,7 +1491,15 @@ int module_stop(SceSize args, void *argp) {
   if (g_safe_dict_table) {
     psp_free(g_safe_dict_table);
     g_safe_dict_table = NULL;
-    g_safe_dict_cap = 0;
   }
+  if (g_safe_dict_aux2) {
+    psp_free(g_safe_dict_aux2);
+    g_safe_dict_aux2 = NULL;
+  }
+  if (g_safe_dict_aux3) {
+    psp_free(g_safe_dict_aux3);
+    g_safe_dict_aux3 = NULL;
+  }
+  g_safe_dict_cap = 0;
   return 0;
 }

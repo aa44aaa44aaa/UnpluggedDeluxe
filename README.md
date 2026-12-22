@@ -14,18 +14,21 @@
 
 A PSP / PPSSPP plugin that enables custom songs in **Rock Band Unplugged** (`ULUS10418`, US ISO CRC32 `FC17DAFF`), refactored for better stability on real PSP hardware (ARK-4, PRO-C, LME, Adrenaline), multi-language support, simpler setup, and built-in diagnostics.
 
-### What's Improved in This Fork (`v2.4.0-fork`)
+### What's Improved in This Fork (`v2.4.4-fork`)
 
-- **2-file drop-in custom songs (`CUSTOMS/` folder — no template copying, no DLC dependency!):**
-  - Drop just `.ATM` + `.RBU` (and optional `.AT3` preview) inside `ms0:/PSP/GAME/ULUS10418/CUSTOMS/<AnySongName>/` — no `Z` prefix required, no `.EDAT` files to copy, no `TEXT/` folder, no dependency on `YOURENOROCKNROLLFUN` or `CONSTANTMOTION`!
-  - Full VFS redirection (`sceIoOpenAsync` + `sceIoOpen` + `sceIoGetstat`) reuses any installed DLC virtually or falls back to `disc0:` `AQUALUNG` in 0-DLC mode.
-  - Fully backwards-compatible with legacy `MUSIC/Z*` folders.
-- **Exact custom song duration & accurate 1★–5★ / Gold★ star thresholds:**
-  - Automatically computes the real duration from each `.RBU` chart and patches `track_root + 0x124` (`song_end_ms`) in memory (removes the 06:57 template length limit).
-  - Automatically recalculates all 6 star cutoffs (`track_root + 0x30C..0x320` and `+0x304`) proportionally to each custom's actual note/sustain base points instead of inheriting `CONSTANTMOTION`'s 2.1M-point 5★ cutoff.
-- **Visual `[CUSTOM]` badge & safe dictionary relocation:**
+- **True 0-DLC & 0-NPDRM Mode (zero official DLCs, zero `MUSIC/` folder, zero `nploader` required!):**
+  - Drop just `.ATM` + `.RBU` (and optional `.AT3` preview) inside `ms0:/PSP/GAME/ULUS10418/CUSTOMS/<AnySongName>/` — works even with **no `MUSIC/` folder at all** and **no official DLCs installed**!
+  - Full VFS + NPDRM bypass (`sceIoOpenAsync` / `sceIoOpen` / `sceIoGetstat` / `sceIoDopen` / `sceIoIoctl` / `sceNpDrmEdataSetupKey` / `sceNpDrmEdataGetDataSize`) loads `BEATMATCH.STR` directly from `disc0:` (`AQUALUNG`) in plain mode, unlocks customs in Quickplay immediately (even without "Unlock All Songs"), and computes dynamic dictionary offsets for any DLC count (0 to 57+).
+  - Fully backwards-compatible with legacy `MUSIC/Z*` folders and installed DLCs.
+- **Exact custom song duration, independent save IDs & accurate 1★–5★ / Gold★ star thresholds:**
+  - Automatically computes the real duration from each `.RBU` chart and patches `track_root + 0x124` (`song_end_ms`) in memory (removes the 06:57 template length limit — verified on 7+ minute songs!).
+  - Deterministic FNV-1a save IDs so every custom song keeps its own permanent score/star record.
+  - Automatically recalculates all 6 star cutoffs (`track_root + 0x30C..0x320` and `+0x304`) proportionally to each custom's actual note/sustain base points.
+- **Visual `[CUSTOM]` badge & full 3-table dictionary relocation (`d1` / `d2` / `d3`):**
   - Configurable `custom_tag` / `custom_tag_mode` in `UnpluggedDeluxe.ini` (default: `Artist [CUSTOM]`).
-  - Relocates the dictionary pointer table into a dedicated buffer so up to 64 custom songs load safely without overflowing game memory.
+  - Relocates **all three** parallel language dictionary tables (`+0x00`, `+0x30`, `+0x60`) into dedicated zero-initialized buffers, eliminating Quickplay crashes with 2+ custom songs or in 0-DLC mode.
+- **Open-source RBU Studio audio pipeline (`tools/rbu_studio/`):**
+  - Full 5-stem multi-track `.ATM` (ATRAC3 66 kbps `0x0270`, 3-QMF bands) and stereo ATRAC3+ (`0xFFFE`) `_PREVIEW.AT3` encoding using open-source `atracdenc` + `ffmpeg` (zero Sony `at3tool.exe` required!) with pure-Python HC-128 encryption.
 - **Fixes first-logo freeze & shutdown on PSP hardware:**
   - `PSP_HEAP_SIZE_KB(0)`, open-source kernel `UDBootstrap.prx` (`PSP_SMEM_High`), and smart 24 MB vs 52 MB auto-heap threshold (`>= 28 MB`).
 - **Multi-language support (English, Spanish, French, German, Italian):**
@@ -147,18 +150,21 @@ Outputs:
 
 Plugin para PSP / PPSSPP que permite cargar canciones personalizadas (*customs*) en **Rock Band Unplugged** (`ULUS10418`, ISO US con CRC32 `FC17DAFF`), refactorizado para mejorar la estabilidad en PSP real (ARK-4, PRO-C, LME, Adrenaline), añadir soporte multiidioma, simplificar la instalación e incorporar diagnósticos integrados.
 
-### Mejoras de este Fork (`v2.4.0-fork`)
+### Mejoras de este Fork (`v2.4.4-fork`)
 
-- **Instalación de customs con solo 2 archivos (carpeta `CUSTOMS/` — sin copiar plantillas ni depender de DLCs):**
-  - Solo crea una carpeta en `ms0:/PSP/GAME/ULUS10418/CUSTOMS/<NombreCancion>/` y coloca tu `.ATM` + `.RBU` (y opcional `.AT3` de preview): sin prefijo `Z` obligatorio, sin copiar `.EDAT`, sin carpeta `TEXT/`, y sin depender de `YOURENOROCKNROLLFUN` ni de `CONSTANTMOTION`.
-  - Redirección virtual VFS completa (`sceIoOpenAsync` + `sceIoOpen` + `sceIoGetstat`) que reutiliza al vuelo cualquier DLC instalado o `AQUALUNG` desde `disc0:` en modo 0-DLC.
-  - Totalmente retrocompatible con carpetas antiguas `MUSIC/Z*`.
-- **Duración exacta y cortes reales de 1★–5★ / Estrellas Doradas por canción:**
-  - Calcula automáticamente la duración real desde el `.RBU` y parchea `track_root + 0x124` (`song_end_ms`) en memoria (adiós al límite de 06:57).
-  - Recalcula automáticamente los 6 umbrales de estrellas (`track_root + 0x30C..0x320` y `+0x304`) en proporción a las notas y sustains reales de cada custom, en lugar de heredar los 2.1M de puntos de 5★ de `CONSTANTMOTION`.
-- **Distintivo visual `[CUSTOM]` y tabla de diccionario segura:**
+- **Modo 0-DLC y 0-NPDRM real (sin DLCs oficiales, sin carpeta `MUSIC/`, sin `nploader`!):**
+  - Solo crea una carpeta en `ms0:/PSP/GAME/ULUS10418/CUSTOMS/<NombreCancion>/` y coloca tu `.ATM` + `.RBU` (y opcional `.AT3` de preview): funciona incluso **sin carpeta `MUSIC/`** y **sin ningún DLC oficial instalado**.
+  - Redirección VFS + bypass NPDRM (`sceIoOpenAsync` / `sceIoOpen` / `sceIoGetstat` / `sceIoDopen` / `sceIoIoctl` / `sceNpDrmEdataSetupKey` / `sceNpDrmEdataGetDataSize`) que carga `BEATMATCH.STR` directo desde `disc0:` (`AQUALUNG`) en modo plano, muestra los customs desbloqueados en Quickplay al instante (incluso sin "Desbloquear todas las canciones") y calcula dinámicamente los offsets del diccionario para cualquier cantidad de DLCs.
+  - Totalmente retrocompatible con carpetas antiguas `MUSIC/Z*` y DLCs instalados.
+- **Duración exacta, puntajes independientes y cortes reales de 1★–5★ / Estrellas Doradas:**
+  - Calcula automáticamente la duración real desde el `.RBU` y parchea `track_root + 0x124` (`song_end_ms`) en memoria (adiós al límite de 06:57 — probado en canciones de más de 7 minutos!).
+  - IDs de guardado deterministas (FNV-1a) para que cada custom mantenga su propio puntaje y estrellas sin colisiones.
+  - Recalcula automáticamente los 6 umbrales de estrellas (`track_root + 0x30C..0x320` y `+0x304`) en proporción a las notas y sustains reales de cada custom.
+- **Distintivo visual `[CUSTOM]` y reubicación completa de las 3 tablas de diccionario (`d1` / `d2` / `d3`):**
   - Etiqueta configurable (`custom_tag` / `custom_tag_mode`) en `UnpluggedDeluxe.ini` (por defecto: `Artista [CUSTOM]`).
-  - Reubica la tabla de punteros del diccionario a un buffer propio para soportar hasta 64 customs sin pisar memoria del juego.
+  - Reubica **las tres** tablas paralelas del diccionario (`+0x00`, `+0x30`, `+0x60`) a buffers propios en cero, eliminando los congelamientos en Quickplay con 2 o más customs y en modo 0-DLC.
+- **Pipeline de audio open-source en RBU Studio (`tools/rbu_studio/`):**
+  - Codificación completa de `.ATM` multipista (5 stems independientes en ATRAC3 66 kbps `0x0270`, 3 bandas QMF) y `_PREVIEW.AT3` estéreo ATRAC3+ (`0xFFFE`) usando `atracdenc` open-source + `ffmpeg` (sin depender de `at3tool.exe` de Sony) con encriptación HC-128 en Python puro.
 - **Corrige el congelamiento y apagón en el primer logo en PSP real:**
   - `PSP_HEAP_SIZE_KB(0)`, cargador kernel open-source `UDBootstrap.prx` (`PSP_SMEM_High`) y umbral inteligente 24 MB / 52 MB (`>= 28 MB`).
 - **Soporte multiidioma (Español, Inglés, Francés, Alemán e Italiano):**
