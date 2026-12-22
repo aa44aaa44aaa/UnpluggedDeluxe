@@ -352,7 +352,49 @@ def _write_silent_wav(path: Path, duration_sec: float, sample_rate: int = 44100,
             rem -= take
 
 
-def _encode_wav_to_at3(wav_path: Path, at3_path: Path, tools: Dict[str, Optional[str]]) -> None:
+def _wrap_oma_atrac3_as_psp_at3(oma_path: Path, at3_path: Path, stereo: bool = False) -> None:
+    """
+    Convert an atracdenc ATRAC3 LP2 (.oma) file into a PSP RIFF/WAVE .AT3 file.
+    In ATRAC3 LP2 (codingMode=0, independent channels), each 384-byte frame holds
+    two independent 192-byte mono 66.15 kbps frames.
+      - stereo=False (for RBU .ATM tracks): extracts channel 0 (192 B/frame) and
+        writes the exact 76-byte mono 66.2 kbps RIFF/WAVE 0x0270 header expected by RBU.
+      - stereo=True (for _PREVIEW.AT3): keeps full 384 B/frame stereo 132.3 kbps RIFF/WAVE 0x0270.
+    """
+    raw = oma_path.read_bytes()
+    if len(raw) < 96 or raw[:3] != b"EA3":
+        raise RuntimeError(f"Unexpected OMA output from atracdenc ({oma_path})")
+    hdr_sz = struct.unpack_from(">H", raw, 4)[0]
+    payload = raw[hdr_sz:]
+    n_frames = len(payload) // 384
+    if n_frames <= 0:
+        raise RuntimeError("atracdenc produced 0 ATRAC3 frames")
+
+    if stereo:
+        audio_data = payload[: n_frames * 384]
+        channels = 2
+        avg_bps = 16538
+        block_align = 384
+    else:
+        audio_data = b"".join(payload[i * 384 : i * 384 + 192] for i in range(n_frames))
+        channels = 1
+        avg_bps = 8269
+        block_align = 192
+
+    n_samples = n_frames * 1024
+    fmt_extra = struct.pack("<7H", 1, 0x0800, 0, 0, 0, 1, 0)
+    fmt_chunk = struct.pack(
+        "<4sIHHIIHHH", b"fmt ", 32, 0x0270, channels, 44100, avg_bps, block_align, 0, 14
+    ) + fmt_extra
+    fact_chunk = struct.pack("<4sIII", b"fact", 8, n_samples, 1024)
+    data_chunk = struct.pack("<4sI", b"data", len(audio_data)) + audio_data
+    body = b"WAVE" + fmt_chunk + fact_chunk + data_chunk
+    at3_path.write_bytes(struct.pack("<4sI", b"RIFF", len(body)) + body)
+
+
+def _encode_wav_to_at3(
+    wav_path: Path, at3_path: Path, tools: Dict[str, Optional[str]], stereo: bool = False
+) -> None:
     if tools.get("at3tool"):
         subprocess.run(
             [tools["at3tool"], "-e", "-br", "66", str(wav_path), str(at3_path)],
@@ -362,15 +404,21 @@ def _encode_wav_to_at3(wav_path: Path, at3_path: Path, tools: Dict[str, Optional
         )
         return
     if tools.get("atracdenc"):
+        oma_tmp = at3_path.with_suffix(".oma")
         subprocess.run(
-            [tools["atracdenc"], "-e", "atrac3", "--bitrate=66", "-i", str(wav_path), "-o", str(at3_path)],
+            [tools["atracdenc"], "-e", "atrac3", "-i", str(wav_path), "-o", str(oma_tmp)],
             check=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
+        _wrap_oma_atrac3_as_psp_at3(oma_tmp, at3_path, stereo=stereo)
+        try:
+            oma_tmp.unlink()
+        except OSError:
+            pass
         return
     raise RuntimeError(
-        "No ATRAC3 encoder found. Place 'at3tool.exe' (recommended) or 'atracdenc.exe' "
+        "No ATRAC3 encoder found. Place 'at3tool.exe' or 'atracdenc.exe' "
         "into tools/rbu_studio/bin/ or add it to PATH."
     )
 
@@ -458,7 +506,7 @@ def build_atm_and_preview(
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
             )
-            _encode_wav_to_at3(prev_wav, out_preview, tools)
+            _encode_wav_to_at3(prev_wav, out_preview, tools, stereo=True)
 
     return {
         "atm": str(out_atm),
