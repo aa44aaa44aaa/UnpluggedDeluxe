@@ -28,7 +28,7 @@
 #define MODULE_NAME "UnpluggedDeluxe"
 
 #define MODULE_VERSION_MAJOR 2
-#define MODULE_VERSION_MINOR 3
+#define MODULE_VERSION_MINOR 4
 
 PSP_MODULE_INFO(MODULE_NAME, 0, MODULE_VERSION_MAJOR, MODULE_VERSION_MINOR);
 // CRITICAL: Never let newlib reserve user RAM in a game plugin!
@@ -88,25 +88,91 @@ static void format_custom_badge(char *dst, size_t dst_size, const char *base,
   }
 }
 
-static void probe_duration_struct(const char *label, uint32_t base_addr, uint32_t scan_bytes) {
-  if (!IS_VALID_USER_PTR(base_addr) || base_addr > (PSP_USER_MEM_END - scan_bytes)) {
+static void probe_star_thresholds_region(const char *label, uint32_t start_addr, uint32_t size_bytes, int max_hits) {
+  if (!IS_VALID_USER_PTR(start_addr) || start_addr > (PSP_USER_MEM_END - size_bytes)) {
     return;
   }
   int hits = 0;
-  for (uint32_t off = 0; off < scan_bytes && hits < 20; off += 4) {
-    uint32_t raw = *(volatile uint32_t *)(base_addr + off);
-    // IEEE-754 positive floats in [60000..700000] (ms/ticks) or [60..700] (seconds)
-    int is_ms = (raw >= 0x476A6000U && raw <= 0x492AE800U);
-    int is_sec = (raw >= 0x42700000U && raw <= 0x442F0000U);
-    if (is_ms || is_sec) {
-      union { uint32_t u; float f; } cvt;
-      cvt.u = raw;
-      int iv = (int)cvt.f;
-      ud_log("  [PROBE] %s+0x%03X = %d%s (0x%08X)",
-             label, (unsigned int)off, iv, is_sec ? "s" : "", (unsigned int)raw);
+  for (uint32_t off = 0; off + 24 <= size_bytes && hits < max_hits; off += 4) {
+    uint32_t addr = start_addr + off;
+    int32_t a0 = *(volatile int32_t *)(addr + 0);
+    int32_t a1 = *(volatile int32_t *)(addr + 4);
+    int32_t a2 = *(volatile int32_t *)(addr + 8);
+    int32_t a3 = *(volatile int32_t *)(addr + 12);
+    int32_t a4 = *(volatile int32_t *)(addr + 16);
+    int32_t a5 = *(volatile int32_t *)(addr + 20);
+
+    // Pattern A: 5 strictly increasing int32 star cutoffs [1*..5*] (+ optional Gold*)
+    if (a0 >= 500 && a0 <= 250000 &&
+        a1 > a0 && a2 > a1 && a3 > a2 && a4 > a3 && a4 <= 3000000 &&
+        a1 <= a0 * 8 && a2 <= a1 * 4 && a3 <= a2 * 3 && a4 <= a3 * 3) {
+      ud_log("  [STAR_INT] %s+0x%X (0x%08X): [%d, %d, %d, %d, %d, %d]",
+             label, (unsigned int)off, (unsigned int)addr,
+             (int)a0, (int)a1, (int)a2, (int)a3, (int)a4, (int)a5);
       hits++;
+      off += 16;
+      continue;
+    }
+
+    // Pattern B: 5 strictly increasing float star cutoffs in [512..2097152]
+    uint32_t u0 = (uint32_t)a0, u1 = (uint32_t)a1, u2 = (uint32_t)a2, u3 = (uint32_t)a3, u4 = (uint32_t)a4;
+    if (u0 >= 0x44000000U && u0 <= 0x49000000U &&
+        u1 > u0 && u2 > u1 && u3 > u2 && u4 > u3 && u4 <= 0x4A000000U) {
+      union { uint32_t u; float f; } c0, c1, c2, c3, c4;
+      c0.u = u0; c1.u = u1; c2.u = u2; c3.u = u3; c4.u = u4;
+      int f0 = (int)c0.f, f1 = (int)c1.f, f2 = (int)c2.f, f3 = (int)c3.f, f4 = (int)c4.f;
+      if (f1 > f0 && f2 > f1 && f3 > f2 && f4 > f3 &&
+          f1 <= f0 * 8 && f2 <= f1 * 4 && f3 <= f2 * 3 && f4 <= f3 * 3) {
+        ud_log("  [STAR_FLT] %s+0x%X (0x%08X): [%d, %d, %d, %d, %d]",
+               label, (unsigned int)off, (unsigned int)addr, f0, f1, f2, f3, f4);
+        hits++;
+        off += 16;
+      }
     }
   }
+}
+
+static void probe_score_candidates(const char *when) {
+  if (!g_config.debug_dump) {
+    return;
+  }
+  ud_log("=== PROBE_STARS (%s) ===", when);
+  if (IS_VALID_USER_PTR(g_profile.track_root_ptr_addr)) {
+    uint32_t tr = *(volatile uint32_t *)(g_profile.track_root_ptr_addr);
+    probe_star_thresholds_region("track_root", tr, 0x800, 12);
+    // Log mid-range int32 base_points candidates inside track_root+0x000..0x320
+    if (IS_VALID_USER_PTR(tr) && tr < PSP_USER_MEM_END - 0x320U) {
+      int n = 0;
+      for (uint32_t off = 0; off < 0x320U && n < 16; off += 4) {
+        int32_t v = *(volatile int32_t *)(tr + off);
+        if (v >= 5000 && v <= 500000) {
+          ud_log("  [TR_INT] track_root+0x%03X = %d (0x%08X)", (unsigned int)off, (int)v, (unsigned int)v);
+          n++;
+        }
+      }
+    }
+  }
+  if (IS_VALID_USER_PTR(g_profile.game_obj_ptr_addr)) {
+    uint32_t go = *(volatile uint32_t *)(g_profile.game_obj_ptr_addr);
+    probe_star_thresholds_region("game_obj", go, 0x900, 12);
+    if (IS_VALID_USER_PTR(go) && go < PSP_USER_MEM_END - 0x700U) {
+      int n = 0;
+      for (uint32_t off = 0; off < 0x700U && n < 16; off += 4) {
+        int32_t v = *(volatile int32_t *)(go + off);
+        if (v >= 5000 && v <= 500000) {
+          ud_log("  [GO_INT] game_obj+0x%03X = %d (0x%08X)", (unsigned int)off, (int)v, (unsigned int)v);
+          n++;
+        }
+      }
+    }
+  }
+  if (IS_VALID_USER_PTR(g_profile.gem_root_ptr_addr)) {
+    uint32_t gr = *(volatile uint32_t *)(g_profile.gem_root_ptr_addr);
+    probe_star_thresholds_region("gem_root", gr, 0x400, 8);
+  }
+  // Scan scoring/session BSS near 0x08B40000..0x08B80000 and 0x096E8000..0x096EC000
+  probe_star_thresholds_region("bss_8b4", 0x08B40000U, 0x40000U, 10);
+  probe_star_thresholds_region("mem_96e8", 0x096E8000U, 0x4000U, 10);
 }
 
 static void probe_song_start_state(const char *file_hint) {
@@ -118,40 +184,7 @@ static void probe_song_start_state(const char *file_hint) {
 
   ud_log("=== PROBE_SONG_START #%d: last_file='%s' ===",
          probe_count, file_hint ? file_hint : "");
-
-  if (IS_VALID_USER_PTR(g_profile.tempo_map_ptr_addr)) {
-    MultiTempoTempoMap *tm = *(MultiTempoTempoMap **)(g_profile.tempo_map_ptr_addr);
-    if (IS_VALID_USER_PTR(tm) && IS_VALID_USER_PTR(tm->points) && tm->size > 0 && tm->size < 32768) {
-      TempoInfoPoint *last = &tm->points[tm->size - 1];
-      ud_log("  [PROBE] TempoMap size=%u last_ms=%d last_tick=%d endLoopTick=%d endLoopTime=%d",
-             tm->size, (int)last->ms, last->tick, (int)tm->mEndLoopTick, (int)tm->mEndLoopTime);
-    }
-  }
-  if (IS_VALID_USER_PTR(g_profile.beat_map_ptr_addr)) {
-    BeatMap *bm = *(BeatMap **)(g_profile.beat_map_ptr_addr);
-    if (IS_VALID_USER_PTR(bm) && IS_VALID_USER_PTR(bm->beats) && bm->size > 0 && bm->size < 32768) {
-      ud_log("  [PROBE] BeatMap size=%u last_tick=%d",
-             bm->size, bm->beats[bm->size - 1].tick);
-    }
-  }
-  if (IS_VALID_USER_PTR(g_profile.measure_map_ptr_addr)) {
-    MeasureMap *mm = *(MeasureMap **)(g_profile.measure_map_ptr_addr);
-    if (IS_VALID_USER_PTR(mm) && IS_VALID_USER_PTR(mm->time_sigs) && mm->size > 0 && mm->size < 32768) {
-      ud_log("  [PROBE] MeasureMap size=%u last_tick=%d",
-             mm->size, mm->time_sigs[mm->size - 1].tick);
-    }
-  }
-
-  if (IS_VALID_USER_PTR(g_profile.game_obj_ptr_addr)) {
-    uint32_t game_obj = *(volatile uint32_t *)(g_profile.game_obj_ptr_addr);
-    ud_log("  [PROBE] game_obj=0x%08X", (unsigned int)game_obj);
-    probe_duration_struct("game_obj", game_obj, 0x900);
-  }
-  if (IS_VALID_USER_PTR(g_profile.track_root_ptr_addr)) {
-    uint32_t track_root = *(volatile uint32_t *)(g_profile.track_root_ptr_addr);
-    ud_log("  [PROBE] track_root=0x%08X", (unsigned int)track_root);
-    probe_duration_struct("track_root", track_root, 0x400);
-  }
+  probe_score_candidates("inject_custom");
 }
 
 static void probe_force_end_xrefs(void) {
@@ -221,6 +254,22 @@ static void probe_song_info_diff(int orig_count) {
          (unsigned int)base_addr, (unsigned int)stride, orig_count,
          idx_aqualung, idx_abc, idx_dlc,
          IS_VALID_USER_PTR(si_dlc->internal_name_1) ? si_dlc->internal_name_1 : "?");
+
+  // Also log +0x0C8 across ABC, Aqualung, ConstantMotion, and Last DLC to check if it's base_points
+  for (int i = 0; i < orig_count; i++) {
+    SongInfo *si = (SongInfo *)(base_addr + (uint32_t)i * stride);
+    if (IS_VALID_USER_PTR(si->internal_name_1)) {
+      if (stricmp_fixed(si->internal_name_1, "abc", 16) == 0 ||
+          stricmp_fixed(si->internal_name_1, "aqualung", 16) == 0 ||
+          stricmp_fixed(si->internal_name_1, "constantmotion", 16) == 0 ||
+          i == idx_dlc) {
+        uint32_t v0c8 = *(const uint32_t *)((const uint8_t *)si + 0x0C8);
+        ud_log("  [SI_0C8] %s: +0x0C8=%u (0x%08X) +0x0BC=%u",
+               si->internal_name_1, (unsigned int)v0c8, (unsigned int)v0c8,
+               (unsigned int)(*(const uint32_t *)((const uint8_t *)si + 0x0BC)));
+      }
+    }
+  }
 
   const uint32_t *wd = (const uint32_t *)si_disc;
   const uint32_t *wl = (const uint32_t *)si_dlc;
@@ -351,6 +400,9 @@ int inject_custom(int unk, int start_track) {
 
   if (g_config.patch_song_duration) {
     apply_custom_song_duration(&g_profile);
+  }
+  if (g_config.patch_star_thresholds) {
+    apply_custom_star_thresholds(&g_profile);
   }
   end_custom_load();
 
@@ -872,6 +924,8 @@ static int check_song_end(SceSize args, void *argp) {
   uint32_t *game_obj_ptr = (uint32_t *)(g_profile.game_obj_ptr_addr);
   int last_tick = -1;
   int stalled_secs = 0;
+  int gameplay_probed = 0;
+  int active_secs = 0;
 
   while (g_running) {
     sceKernelDelayThread(1000000); // 1 second tick so module_stop exits promptly
@@ -884,6 +938,7 @@ static int check_song_end(SceSize args, void *argp) {
     if (!IS_VALID_USER_PTR(game_obj)) {
       last_tick = -1;
       stalled_secs = 0;
+      active_secs = 0;
       continue;
     }
 
@@ -893,12 +948,20 @@ static int check_song_end(SceSize args, void *argp) {
     if (tick <= 0) {
       last_tick = tick;
       stalled_secs = 0;
+      active_secs = 0;
       continue;
     }
 
     if (!(*(volatile uint32_t *)(g_profile.song_active_flag_addr))) {
       stalled_secs = 0;
+      active_secs = 0;
       continue;
+    }
+
+    active_secs++;
+    if (g_config.debug_dump && active_secs == 3 && gameplay_probed < 4) {
+      gameplay_probed++;
+      probe_score_candidates("in_gameplay_3s");
     }
 
     if (last_tick == tick) {

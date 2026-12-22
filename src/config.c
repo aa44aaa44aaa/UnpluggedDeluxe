@@ -14,6 +14,7 @@ void config_set_defaults(UDConfig *cfg) {
   cfg->debug_dump = 0;
   cfg->auto_end_song = 1;
   cfg->patch_song_duration = 1;
+  cfg->patch_star_thresholds = 1;
   cfg->disable_solos = 0;
   cfg->template_mode = 0;
   cfg->custom_tag_mode = 1;
@@ -143,6 +144,8 @@ int config_load(const char *plugin_dir, UDConfig *cfg) {
         cfg->auto_end_song = parse_int(val) ? 1 : 0;
       } else if (stricmp_fixed(key, "patch_song_duration", 32) == 0) {
         cfg->patch_song_duration = parse_int(val) ? 1 : 0;
+      } else if (stricmp_fixed(key, "patch_star_thresholds", 32) == 0) {
+        cfg->patch_star_thresholds = parse_int(val) ? 1 : 0;
       } else if (stricmp_fixed(key, "disable_solos", 32) == 0) {
         cfg->disable_solos = parse_int(val) ? 1 : 0;
       } else if (stricmp_fixed(key, "template_mode", 32) == 0) {

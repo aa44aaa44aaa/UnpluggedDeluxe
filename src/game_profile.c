@@ -43,10 +43,12 @@ static const GameProfile PROFILE_US_ULUS10418 = {
   .era_offset            = ENGLISH_ERA_OFFSET,
   .genre_offset          = ENGLISH_GENRE_OFFSET,
 
-  .game_obj_ptr_addr     = 0x08B7D5A8U,
-  .song_active_flag_addr = 0x08B4E3B8U,
-  .force_end_flag_addr   = 0x08B7D58CU,
-  .song_end_ms_offset    = 0x124U
+  .game_obj_ptr_addr      = 0x08B7D5A8U,
+  .song_active_flag_addr  = 0x08B4E3B8U,
+  .force_end_flag_addr    = 0x08B7D58CU,
+  .song_end_ms_offset     = 0x124U,
+  .star_3_mirror_offset   = 0x304U,
+  .star_thresholds_offset = 0x30CU
 };
 
 // Placeholder profiles for EU/Lite regions so region detection works cleanly

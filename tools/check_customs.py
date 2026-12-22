@@ -49,6 +49,8 @@ def validate_rbu(rbu_path: Path):
 
     pos = CUSTOM_LOAD_SIZE
     maps = {}
+    tempos = []
+    beats = []
     try:
         for name, item_sz in (("tempo", 12), ("beat", 8), ("measure", 16)):
             cnt = struct.unpack_from("<I", data, pos)[0]
@@ -60,6 +62,10 @@ def validate_rbu(rbu_path: Path):
                 errors.append(f"Truncated {name} map (count={cnt})")
                 return None, errors, warnings
             maps[name] = cnt
+            if name == "tempo":
+                tempos = [struct.unpack_from("<fii", data, pos + (cnt - 1) * 12)]
+            elif name == "beat":
+                beats = [struct.unpack_from("<ii", data, pos + (cnt - 1) * 8)]
             pos += cnt * item_sz
 
         diff_summary = []
@@ -126,6 +132,11 @@ def validate_rbu(rbu_path: Path):
         "artist": artist,
         "size": len(data),
         "maps": maps,
+        "duration_s": max(
+            (tempos[-1][0] + (beats[-1][0] - tempos[-1][1]) * (tempos[-1][2] / 480000.0)) / 1000.0
+            if (tempos and beats and beats[-1][0] > tempos[-1][1]) else 0.0,
+            0.0,
+        ),
         "expert_gems": diff_summary[3][0],
         "expert_bars": diff_summary[3][1],
         "expert_solos": diff_summary[3][2],
@@ -133,7 +144,7 @@ def validate_rbu(rbu_path: Path):
     return info, errors, warnings
 
 
-def validate_atm(atm_path: Path):
+def validate_atm(atm_path: Path, expected_duration_s: float = 0.0):
     errors = []
     warnings = []
     sz = atm_path.stat().st_size
@@ -141,11 +152,19 @@ def validate_atm(atm_path: Path):
         return [f"ATM too small ({sz} bytes)"], warnings
     with atm_path.open("rb") as f:
         hdr = f.read(64)
-    magic, tracks = struct.unpack_from("<II", hdr, 0)
+    magic, tracks, _, chunk_sz, _, ts0 = struct.unpack_from("<IIIIII", hdr, 0)
     if magic != 0xDEADBEEF:
         errors.append(f"Invalid ATM magic 0x{magic:08X} (expected 0xDEADBEEF)")
     if tracks != 5:
         warnings.append(f"ATM track count={tracks} (expected 5: drums/bass/guitar/vocals/backing)")
+    if expected_duration_s > 15.0 and ts0 > 0:
+        # Official RBU ATRAC3 tracks are ~66 kbps (~8.3 - 9.2 KB/s per track)
+        kbps = (ts0 * 8.0) / (expected_duration_s * 1000.0)
+        if kbps > 110.0 or kbps < 40.0:
+            warnings.append(
+                f"ATM bitrate/length mismatch: ~{kbps:.0f} kbps/track for {expected_duration_s:.0f}s chart "
+                f"(expected ~66 kbps ATRAC3; song may fail to play audio on PSP!)"
+            )
     return errors, warnings
 
 
@@ -181,7 +200,7 @@ def check_custom_folder(folder: Path, is_customs_dir: bool = False):
         warnings.extend(r_warn)
 
     if atm:
-        a_err, a_warn = validate_atm(atm)
+        a_err, a_warn = validate_atm(atm, rbu_info["duration_s"] if rbu_info else 0.0)
         errors.extend(a_err)
         warnings.extend(a_warn)
 
@@ -266,7 +285,7 @@ def cmd_install(args) -> int:
 
     # Validate before installing
     info, r_err, r_warn = validate_rbu(rbu_src)
-    a_err, a_warn = validate_atm(atm_src)
+    a_err, a_warn = validate_atm(atm_src, info["duration_s"] if info else 0.0)
     if r_err or a_err:
         print("Validation failed, aborting install:")
         for e in r_err + a_err:

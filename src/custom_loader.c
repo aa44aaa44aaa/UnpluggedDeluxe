@@ -27,6 +27,22 @@ static int g_last_tempo_us = 500000;
 static int g_last_beat_tick = 0;
 static float g_max_gem_ms = 0.0f;
 static float g_max_bar_ms = 0.0f;
+static uint32_t g_tmpl_base_pts = 0;
+static uint32_t g_custom_base_pts = 0;
+
+static uint32_t calc_track_base_pts(const GameGem *gems, uint32_t count) {
+  if (!IS_VALID_USER_PTR((uint32_t)gems) || count == 0 || count > 32768U) {
+    return 0;
+  }
+  uint32_t pts = 0;
+  for (uint32_t i = 0; i < count; i++) {
+    pts += 25U;
+    if (gems[i].mDurationTicks > 120) {
+      pts += (uint32_t)gems[i].mDurationTicks / 40U;
+    }
+  }
+  return pts;
+}
 
 int start_custom_load(char const *custom_path) {
   if (!custom_path) {
@@ -62,6 +78,8 @@ int start_custom_load(char const *custom_path) {
   g_last_beat_tick = 0;
   g_max_gem_ms = 0.0f;
   g_max_bar_ms = 0.0f;
+  g_tmpl_base_pts = 0;
+  g_custom_base_pts = 0;
 
   // Skip header
   sceIoLseek32(custom_fid, CUSTOM_LOAD_SIZE, SEEK_SET);
@@ -141,6 +159,10 @@ static int replace_gems(const GameProfile *p, GameGem *gems, uint32_t count, uin
   GameGem **gem_data = (GameGem **)((void *)(*game_gem_vec + 0x8));
   uint32_t *gem_capacity = (uint32_t *)(*game_gem_vec + 0xC);
   uint32_t *gem_size = (uint32_t *)(*game_gem_vec + 0x10);
+
+  // Accumulate template & custom base points BEFORE replacing the template gem vector
+  g_tmpl_base_pts += calc_track_base_pts(*gem_data, *gem_size);
+  g_custom_base_pts += calc_track_base_pts(gems, count);
 
   *gem_data = gems;
   *gem_capacity = count;
@@ -530,6 +552,63 @@ float apply_custom_song_duration(const GameProfile *profile) {
     }
   }
   return end_ms;
+}
+
+void apply_custom_star_thresholds(const GameProfile *profile) {
+  if (!profile || profile->star_thresholds_offset == 0 ||
+      !IS_VALID_USER_PTR(profile->track_root_ptr_addr) ||
+      g_tmpl_base_pts < 500U || g_custom_base_pts < 250U) {
+    return;
+  }
+
+  uint32_t track_root = *(volatile uint32_t *)(profile->track_root_ptr_addr);
+  if (!IS_VALID_USER_PTR(track_root)) {
+    return;
+  }
+
+  volatile int32_t *stars = (volatile int32_t *)(track_root + profile->star_thresholds_offset);
+  int32_t orig_s1 = stars[0];
+  int32_t orig_s4 = stars[3];
+  int32_t orig_s5 = stars[4];
+  int32_t orig_sg = stars[5];
+
+  // Sanity check that the memory holds a valid strictly-increasing star table
+  if (orig_s1 < 500 || orig_s5 <= orig_s4 || orig_s4 <= orig_s1) {
+    return;
+  }
+
+  float scale = (float)g_custom_base_pts / (float)g_tmpl_base_pts;
+  if (scale < 0.08f) scale = 0.08f;
+  if (scale > 4.0f)  scale = 4.0f;
+
+  int32_t new_s1 = (int32_t)((float)orig_s1 * scale);
+  if (new_s1 < 500) new_s1 = 500;
+  int32_t new_s2 = new_s1 * 2;
+  int32_t new_s3 = new_s1 * 3;
+  int32_t new_s4 = (int32_t)((float)orig_s4 * scale);
+  int32_t new_s5 = (int32_t)((float)orig_s5 * scale);
+  int32_t new_sg = (orig_sg > orig_s5) ? (int32_t)((float)orig_sg * scale) : 0;
+
+  if (new_s4 <= new_s3) new_s4 = new_s3 + new_s1;
+  if (new_s5 <= new_s4) new_s5 = new_s4 + (new_s4 - new_s3);
+  if (orig_sg > orig_s5 && new_sg <= new_s5) new_sg = new_s5 + (new_s5 / 10);
+
+  stars[0] = new_s1;
+  stars[1] = new_s2;
+  stars[2] = new_s3;
+  stars[3] = new_s4;
+  stars[4] = new_s5;
+  if (orig_sg > orig_s5) {
+    stars[5] = new_sg;
+  }
+  if (profile->star_3_mirror_offset != 0) {
+    *(volatile int32_t *)(track_root + profile->star_3_mirror_offset) = new_s3;
+  }
+
+  ud_log("  Patched star thresholds (base_pts %u -> %u, scale=%d%%): 1*=%d 3*=%d 4*=%d 5*=%d (was %d)",
+         (unsigned int)g_tmpl_base_pts, (unsigned int)g_custom_base_pts,
+         (int)(scale * 100.0f),
+         (int)new_s1, (int)new_s3, (int)new_s4, (int)new_s5, (int)orig_s5);
 }
 
 void log_last_chart_stats(void) {

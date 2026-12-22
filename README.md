@@ -14,14 +14,15 @@
 
 A PSP / PPSSPP plugin that enables custom songs in **Rock Band Unplugged** (`ULUS10418`, US ISO CRC32 `FC17DAFF`), refactored for better stability on real PSP hardware (ARK-4, PRO-C, LME, Adrenaline), multi-language support, simpler setup, and built-in diagnostics.
 
-### What's Improved in This Fork (`v2.3.0-fork`)
+### What's Improved in This Fork (`v2.4.0-fork`)
 
 - **2-file drop-in custom songs (`CUSTOMS/` folder — no template copying, no DLC dependency!):**
   - Drop just `.ATM` + `.RBU` (and optional `.AT3` preview) inside `ms0:/PSP/GAME/ULUS10418/CUSTOMS/<AnySongName>/` — no `Z` prefix required, no `.EDAT` files to copy, no `TEXT/` folder, no dependency on `YOURENOROCKNROLLFUN` or `CONSTANTMOTION`!
-  - Uses virtual `BEATMATCH` redirection (reuses any installed DLC virtually or falls back to `disc0:` `AQUALUNG` in 0-DLC mode).
+  - Full VFS redirection (`sceIoOpenAsync` + `sceIoOpen` + `sceIoGetstat`) reuses any installed DLC virtually or falls back to `disc0:` `AQUALUNG` in 0-DLC mode.
   - Fully backwards-compatible with legacy `MUSIC/Z*` folders.
-- **Exact custom song duration (no more 06:57 length limit!):**
-  - Automatically computes the real duration from each `.RBU` chart and patches `track_root + 0x124` (`song_end_ms`) in memory so songs of any length end cleanly at their exact finish time.
+- **Exact custom song duration & accurate 1★–5★ / Gold★ star thresholds:**
+  - Automatically computes the real duration from each `.RBU` chart and patches `track_root + 0x124` (`song_end_ms`) in memory (removes the 06:57 template length limit).
+  - Automatically recalculates all 6 star cutoffs (`track_root + 0x30C..0x320` and `+0x304`) proportionally to each custom's actual note/sustain base points instead of inheriting `CONSTANTMOTION`'s 2.1M-point 5★ cutoff.
 - **Visual `[CUSTOM]` badge & safe dictionary relocation:**
   - Configurable `custom_tag` / `custom_tag_mode` in `UnpluggedDeluxe.ini` (default: `Artist [CUSTOM]`).
   - Relocates the dictionary pointer table into a dedicated buffer so up to 64 custom songs load safely without overflowing game memory.
@@ -129,14 +130,15 @@ Outputs:
 
 Plugin para PSP / PPSSPP que permite cargar canciones personalizadas (*customs*) en **Rock Band Unplugged** (`ULUS10418`, ISO US con CRC32 `FC17DAFF`), refactorizado para mejorar la estabilidad en PSP real (ARK-4, PRO-C, LME, Adrenaline), añadir soporte multiidioma, simplificar la instalación e incorporar diagnósticos integrados.
 
-### Mejoras de este Fork (`v2.3.0-fork`)
+### Mejoras de este Fork (`v2.4.0-fork`)
 
 - **Instalación de customs con solo 2 archivos (carpeta `CUSTOMS/` — sin copiar plantillas ni depender de DLCs):**
   - Solo crea una carpeta en `ms0:/PSP/GAME/ULUS10418/CUSTOMS/<NombreCancion>/` y coloca tu `.ATM` + `.RBU` (y opcional `.AT3` de preview): sin prefijo `Z` obligatorio, sin copiar `.EDAT`, sin carpeta `TEXT/`, y sin depender de `YOURENOROCKNROLLFUN` ni de `CONSTANTMOTION`.
-  - Redirección virtual automática de `BEATMATCH` (reutiliza al vuelo cualquier DLC instalado o `AQUALUNG` desde `disc0:` en modo 0-DLC).
+  - Redirección virtual VFS completa (`sceIoOpenAsync` + `sceIoOpen` + `sceIoGetstat`) que reutiliza al vuelo cualquier DLC instalado o `AQUALUNG` desde `disc0:` en modo 0-DLC.
   - Totalmente retrocompatible con carpetas antiguas `MUSIC/Z*`.
-- **Duración exacta por canción (adiós al límite de 06:57):**
-  - Calcula automáticamente la duración real desde el `.RBU` y parchea `track_root + 0x124` (`song_end_ms`) en memoria para que canciones cortas o largas terminen justo cuando corresponde.
+- **Duración exacta y cortes reales de 1★–5★ / Estrellas Doradas por canción:**
+  - Calcula automáticamente la duración real desde el `.RBU` y parchea `track_root + 0x124` (`song_end_ms`) en memoria (adiós al límite de 06:57).
+  - Recalcula automáticamente los 6 umbrales de estrellas (`track_root + 0x30C..0x320` y `+0x304`) en proporción a las notas y sustains reales de cada custom, en lugar de heredar los 2.1M de puntos de 5★ de `CONSTANTMOTION`.
 - **Distintivo visual `[CUSTOM]` y tabla de diccionario segura:**
   - Etiqueta configurable (`custom_tag` / `custom_tag_mode`) en `UnpluggedDeluxe.ini` (por defecto: `Artista [CUSTOM]`).
   - Reubica la tabla de punteros del diccionario a un buffer propio para soportar hasta 64 customs sin pisar memoria del juego.

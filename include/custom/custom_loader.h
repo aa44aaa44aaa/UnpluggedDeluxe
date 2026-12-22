@@ -21,6 +21,7 @@ int load_bars(BumpAllocator *allocator, const GameProfile *profile);
 int load_solos(BumpAllocator *allocator, const GameProfile *profile);
 void clear_all_solos(const GameProfile *profile);
 float apply_custom_song_duration(const GameProfile *profile);
+void apply_custom_star_thresholds(const GameProfile *profile);
 void log_last_chart_stats(void);
 
 #endif
