@@ -21,6 +21,12 @@ static size_t custom_file_size = 0;
 static int g_last_gems[4] = {0, 0, 0, 0};
 static int g_last_bars[4] = {0, 0, 0, 0};
 static int g_last_solos[4] = {0, 0, 0, 0};
+static float g_last_tempo_ms = 0.0f;
+static int g_last_tempo_tick = 0;
+static int g_last_tempo_us = 500000;
+static int g_last_beat_tick = 0;
+static float g_max_gem_ms = 0.0f;
+static float g_max_bar_ms = 0.0f;
 
 int start_custom_load(char const *custom_path) {
   if (!custom_path) {
@@ -48,6 +54,14 @@ int start_custom_load(char const *custom_path) {
     end_custom_load();
     return -1;
   }
+
+  // Reset per-song duration accumulators
+  g_last_tempo_ms = 0.0f;
+  g_last_tempo_tick = 0;
+  g_last_tempo_us = 500000;
+  g_last_beat_tick = 0;
+  g_max_gem_ms = 0.0f;
+  g_max_bar_ms = 0.0f;
 
   // Skip header
   sceIoLseek32(custom_fid, CUSTOM_LOAD_SIZE, SEEK_SET);
@@ -313,6 +327,9 @@ int load_tempo_map(BumpAllocator *allocator, const GameProfile *profile) {
   TempoInfoPoint *new_tempo_map = NULL;
   int tempo_count = read_map_section(allocator, (void **)&new_tempo_map, sizeof(TempoInfoPoint));
   if (tempo_count <= 0) return -1;
+  g_last_tempo_ms = new_tempo_map[tempo_count - 1].ms;
+  g_last_tempo_tick = new_tempo_map[tempo_count - 1].tick;
+  g_last_tempo_us = new_tempo_map[tempo_count - 1].tempo;
   return replace_tempos(profile, tempo_count, new_tempo_map);
 }
 
@@ -320,6 +337,7 @@ int load_beat_map(BumpAllocator *allocator, const GameProfile *profile) {
   BeatInfo *new_beat_map = NULL;
   int beat_count = read_map_section(allocator, (void **)&new_beat_map, sizeof(BeatInfo));
   if (beat_count <= 0) return -1;
+  g_last_beat_tick = new_beat_map[beat_count - 1].tick;
   return replace_beats(profile, beat_count, new_beat_map);
 }
 
@@ -373,6 +391,12 @@ int load_gems(BumpAllocator *allocator, const GameProfile *profile, uint32_t dif
       if (sceIoRead(custom_fid, gem_alloc, gem_size) != (int)gem_size) {
         return -1;
       }
+      for (int g = 0; g < num_gems; g++) {
+        float end_ms = gem_alloc[g].mMs + (float)gem_alloc[g].mDurationMs;
+        if (end_ms > g_max_gem_ms) {
+          g_max_gem_ms = end_ms;
+        }
+      }
     } else {
       // Keep a valid zeroed dummy block so empty tracks (e.g. instrumentals) never get NULL
       gem_alloc = (GameGem *)bump_alloc(allocator, sizeof(GameGem), 4);
@@ -412,6 +436,11 @@ int load_bars(BumpAllocator *allocator, const GameProfile *profile) {
       }
       if (sceIoRead(custom_fid, bar_alloc, bar_size) != (int)bar_size) {
         return -1;
+      }
+      for (int b = 0; b < num_bars; b++) {
+        if (bar_alloc[b].end_ms > g_max_bar_ms) {
+          g_max_bar_ms = bar_alloc[b].end_ms;
+        }
       }
     } else {
       bar_alloc = (BarInfo *)bump_alloc(allocator, sizeof(BarInfo), 4);
@@ -472,6 +501,35 @@ void clear_all_solos(const GameProfile *profile) {
     g_last_solos[i] = 0;
     replace_solos(profile, NULL, 0, (uint32_t)i);
   }
+}
+
+float apply_custom_song_duration(const GameProfile *profile) {
+  float beat_end_ms = g_last_tempo_ms;
+  if (g_last_beat_tick > g_last_tempo_tick && g_last_tempo_us > 0) {
+    beat_end_ms = g_last_tempo_ms +
+                  (float)(g_last_beat_tick - g_last_tempo_tick) *
+                  ((float)g_last_tempo_us / 480000.0f);
+  }
+
+  float end_ms = beat_end_ms;
+  if (g_max_bar_ms > end_ms) end_ms = g_max_bar_ms;
+  if (g_max_gem_ms > end_ms) end_ms = g_max_gem_ms;
+
+  // Add 2.5s outro margin after the final beat/note so the song ends naturally
+  end_ms += 2500.0f;
+
+  if (profile && profile->song_end_ms_offset != 0 &&
+      IS_VALID_USER_PTR(profile->track_root_ptr_addr) &&
+      end_ms >= 15000.0f && end_ms <= 3600000.0f) {
+    uint32_t track_root = *(volatile uint32_t *)(profile->track_root_ptr_addr);
+    if (IS_VALID_USER_PTR(track_root)) {
+      float old_ms = *(volatile float *)(track_root + profile->song_end_ms_offset);
+      *(volatile float *)(track_root + profile->song_end_ms_offset) = end_ms;
+      ud_log("  Patched song_end_ms @ track_root+0x%X: %d -> %d ms",
+             (unsigned int)profile->song_end_ms_offset, (int)old_ms, (int)end_ms);
+    }
+  }
+  return end_ms;
 }
 
 void log_last_chart_stats(void) {

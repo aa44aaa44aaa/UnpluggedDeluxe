@@ -49,10 +49,11 @@ typedef struct {
   uint32_t era_offset;
   uint32_t genre_offset;
 
-  // End-of-song watcher addresses
+  // End-of-song watcher & duration addresses
   uint32_t game_obj_ptr_addr;
   uint32_t song_active_flag_addr;
   uint32_t force_end_flag_addr;
+  uint32_t song_end_ms_offset; // Offset inside *track_root_ptr_addr holding song end time (float ms)
 } GameProfile;
 
 // Detect the running game's 9-char Game ID (e.g. "ULUS10418") from disc0:/UMD_DATA.BIN

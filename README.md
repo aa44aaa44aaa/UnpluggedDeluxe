@@ -14,23 +14,23 @@
 
 A PSP / PPSSPP plugin that enables custom songs in **Rock Band Unplugged** (`ULUS10418`, US ISO CRC32 `FC17DAFF`), refactored for better stability on real PSP hardware (ARK-4, PRO-C, LME, Adrenaline), multi-language support, simpler setup, and built-in diagnostics.
 
-### What's Improved in This Fork (`v2.1.0-fork`)
+### What's Improved in This Fork (`v2.3.0-fork`)
 
+- **2-file drop-in custom songs (`CUSTOMS/` folder — no template copying, no DLC dependency!):**
+  - Drop just `.ATM` + `.RBU` (and optional `.AT3` preview) inside `ms0:/PSP/GAME/ULUS10418/CUSTOMS/<AnySongName>/` — no `Z` prefix required, no `.EDAT` files to copy, no `TEXT/` folder, no dependency on `YOURENOROCKNROLLFUN` or `CONSTANTMOTION`!
+  - Uses virtual `BEATMATCH` redirection (reuses any installed DLC virtually or falls back to `disc0:` `AQUALUNG` in 0-DLC mode).
+  - Fully backwards-compatible with legacy `MUSIC/Z*` folders.
+- **Exact custom song duration (no more 06:57 length limit!):**
+  - Automatically computes the real duration from each `.RBU` chart and patches `track_root + 0x124` (`song_end_ms`) in memory so songs of any length end cleanly at their exact finish time.
+- **Visual `[CUSTOM]` badge & safe dictionary relocation:**
+  - Configurable `custom_tag` / `custom_tag_mode` in `UnpluggedDeluxe.ini` (default: `Artist [CUSTOM]`).
+  - Relocates the dictionary pointer table into a dedicated buffer so up to 64 custom songs load safely without overflowing game memory.
 - **Fixes first-logo freeze & shutdown on PSP hardware:**
-  - Replaced `PSP_HEAP_SIZE_MAX()` with `PSP_HEAP_SIZE_KB(0)` so newlib never starves the game's user RAM partition.
-  - Added open-source kernel bootstrapper (`bootstrap/` -> `UDBootstrap.prx`) that politely waits for `"rockband"` and loads `UnpluggedDeluxe.prx` into high user RAM (`PSP_SMEM_High`) without fragmenting the game heap.
-  - Smart memory threshold: pre-allocates the custom heap only when Extra Memory / High Memory Layout is active (`>= 28 MB` free at boot), and defers allocation on standard `24 MB` user RAM.
+  - `PSP_HEAP_SIZE_KB(0)`, open-source kernel `UDBootstrap.prx` (`PSP_SMEM_High`), and smart 24 MB vs 52 MB auto-heap threshold (`>= 28 MB`).
 - **Multi-language support (English, Spanish, French, German, Italian):**
-  - Automatically resolves the active language dictionary pointer at runtime instead of relying solely on the hardcoded English pointer (`0x08B5D010`).
-- **Safer custom song loading & preview fallback:**
-  - Prevents NULL-pointer crashes on instrumental / empty tracks (`0` gems or `0` bars).
-  - Clamps UI solo slots (`MAX_UI_SOLOS = 4`) and validates metadata bounds.
-  - Automatic `_PREVIEW.AT3` fallback to `CONSTANTMOTION_PREVIEW.AT3` if a custom song is missing its preview audio, preventing song-select hangs.
-- **Configuration & diagnostics (`UnpluggedDeluxe.ini`):**
-  - Optional INI file in the plugin folder for logging (`UnpluggedDeluxe.log` / `UDBootstrap.log`), heap size/mode, custom `MUSIC/` folder override, and hex hook overrides for testing other regions (`ULES01243`, `ULES01242`, `ULUS10467`).
-  - Automatic `ms0:/` and `ef0:/` (PSP Go) detection and MIPS opcode validation before patching.
-- **Reproducible builds:**
-  - Self-contained `build.py` + GitHub Actions workflow (`.github/workflows/build.yml`) that builds both `.prx` modules and packages both `.zip` archives.
+  - Automatically resolves the active language dictionary pointer at runtime (tested on real PSP 3010 in both English and Spanish).
+- **Safer chart loading & PC validator (`tools/check_customs.py`):**
+  - Prevents NULL-pointer crashes on instrumental / empty tracks (`0` gems or `0` bars), clamps UI solos (`MAX_UI_SOLOS = 4`), optional `disable_solos = 1`, automatic preview fallback, and PC validator/installer script.
 
 ### Plugin Installation
 
@@ -76,26 +76,25 @@ A PSP / PPSSPP plugin that enables custom songs in **Rock Band Unplugged** (`ULU
 - Custom charts/metadata (`.rbu`): see [maodus/mid2rbu](https://github.com/maodus/mid2rbu).
 - If you want to disable solo phrases on custom tracks, enable **No Solos** in-game (`Extras -> Modify Game`).
 
-#### Custom Song Installation
+#### Custom Song Installation (`v2.3.0-fork` Drop-in Mode)
 
 > **WARNING:** Back up your save file before installing custom songs.
 
-You need **YOURENOROCKNROLLFUN** and a template DLC (recommended: **CONSTANTMOTION**, 06:57 length) inside `ms0:/PSP/GAME/ULUS10418/MUSIC/` (or `PPSSPP/PSP/GAME/ULUS10418/MUSIC/`).
+No official DLCs or template `.EDAT` files need to be duplicated! Simply create a folder inside `CUSTOMS/` and drop your `.ATM` and `.RBU` files:
 
-1. Duplicate `CONSTANTMOTION/` and rename the folder with a **`Z`** prefix (e.g. `ZMYSONG/`).
-2. Remove `CONSTANTMOTION.ATM`, and copy your `ZMYSONG.ATM` and `ZMYSONG.rbu` into `ZMYSONG/` (matching the folder name in **UPPERCASE**).
-3. Rename or provide `ZMYSONG_PREVIEW.AT3` (if missing, `v2.1.0-fork` automatically falls back to `CONSTANTMOTION_PREVIEW.AT3`).
-
-Expected folder layout:
 ```text
-PSP/GAME/ULUS10418/MUSIC/ZMYSONG/
-├── TEXT/
-├── BEATMATCH.STR.EDAT
-├── JB000466.STR.EDAT
-├── JS000466.STR.EDAT
-├── ZMYSONG.ATM
-├── ZMYSONG.rbu
-└── ZMYSONG_PREVIEW.AT3   (optional in v2.1.0-fork; falls back automatically)
+PSP/GAME/ULUS10418/CUSTOMS/MYSONG/
+├── MYSONG.ATM              (required: custom audio)
+├── MYSONG.RBU              (required: custom chart & metadata)
+└── MYSONG_PREVIEW.AT3      (optional: automatic fallback if omitted)
+```
+
+*(Legacy `PSP/GAME/ULUS10418/MUSIC/ZMYSONG/` folders remain 100% supported too.)*
+
+You can also validate or install customs from your PC before unplugging your PSP:
+```bash
+python tools/check_customs.py <path_to_PSP/GAME/ULUS10418>
+python tools/check_customs.py --install --root <path_to_ULUS10418> --id MYSONG --atm song.ATM --rbu song.rbu
 ```
 
 ### Building from Source
@@ -130,23 +129,23 @@ Outputs:
 
 Plugin para PSP / PPSSPP que permite cargar canciones personalizadas (*customs*) en **Rock Band Unplugged** (`ULUS10418`, ISO US con CRC32 `FC17DAFF`), refactorizado para mejorar la estabilidad en PSP real (ARK-4, PRO-C, LME, Adrenaline), añadir soporte multiidioma, simplificar la instalación e incorporar diagnósticos integrados.
 
-### Mejoras de este Fork (`v2.1.0-fork`)
+### Mejoras de este Fork (`v2.3.0-fork`)
 
+- **Instalación de customs con solo 2 archivos (carpeta `CUSTOMS/` — sin copiar plantillas ni depender de DLCs):**
+  - Solo crea una carpeta en `ms0:/PSP/GAME/ULUS10418/CUSTOMS/<NombreCancion>/` y coloca tu `.ATM` + `.RBU` (y opcional `.AT3` de preview): sin prefijo `Z` obligatorio, sin copiar `.EDAT`, sin carpeta `TEXT/`, y sin depender de `YOURENOROCKNROLLFUN` ni de `CONSTANTMOTION`.
+  - Redirección virtual automática de `BEATMATCH` (reutiliza al vuelo cualquier DLC instalado o `AQUALUNG` desde `disc0:` en modo 0-DLC).
+  - Totalmente retrocompatible con carpetas antiguas `MUSIC/Z*`.
+- **Duración exacta por canción (adiós al límite de 06:57):**
+  - Calcula automáticamente la duración real desde el `.RBU` y parchea `track_root + 0x124` (`song_end_ms`) en memoria para que canciones cortas o largas terminen justo cuando corresponde.
+- **Distintivo visual `[CUSTOM]` y tabla de diccionario segura:**
+  - Etiqueta configurable (`custom_tag` / `custom_tag_mode`) en `UnpluggedDeluxe.ini` (por defecto: `Artista [CUSTOM]`).
+  - Reubica la tabla de punteros del diccionario a un buffer propio para soportar hasta 64 customs sin pisar memoria del juego.
 - **Corrige el congelamiento y apagón en el primer logo en PSP real:**
-  - Reemplaza `PSP_HEAP_SIZE_MAX()` por `PSP_HEAP_SIZE_KB(0)` para que newlib no agote la partición de RAM de usuario del juego.
-  - Incluye un cargador kernel de código abierto (`bootstrap/` -> `UDBootstrap.prx`) que espera de forma limpia al módulo `"rockband"` y carga `UnpluggedDeluxe.prx` en la zona alta de RAM de usuario (`PSP_SMEM_High`) sin fragmentar el heap del juego.
-  - Umbral inteligente de memoria: solo pre-reserva el heap de customs en el arranque cuando está activo Extra Memory / High Memory Layout (`>= 28 MB` libres), y difiere la reserva hasta cargar la canción en modo estándar de `24 MB`.
+  - `PSP_HEAP_SIZE_KB(0)`, cargador kernel open-source `UDBootstrap.prx` (`PSP_SMEM_High`) y umbral inteligente 24 MB / 52 MB (`>= 28 MB`).
 - **Soporte multiidioma (Español, Inglés, Francés, Alemán e Italiano):**
-  - Resuelve automáticamente el puntero del diccionario activo en tiempo de ejecución en lugar de depender únicamente del puntero fijo de inglés (`0x08B5D010`).
-- **Carga más segura de canciones custom y respaldo automático de preview:**
-  - Evita cierres por punteros `NULL` en pistas vacías o canciones instrumentales (`0` gemas o `0` barras).
-  - Limita de forma segura los slots de solos en la interfaz (`MAX_UI_SOLOS = 4`) y valida los límites de metadatos.
-  - Fallback automático de `_PREVIEW.AT3` hacia `CONSTANTMOTION_PREVIEW.AT3` cuando falta el audio de vista previa de una custom, evitando bloqueos en la pantalla de selección de canciones.
-- **Configuración y logs de diagnóstico (`UnpluggedDeluxe.ini`):**
-  - Archivo INI opcional en la carpeta del plugin para habilitar logs (`UnpluggedDeluxe.log` / `UDBootstrap.log`), ajustar el tamaño/modo de heap, cambiar la carpeta `MUSIC/` y probar offsets en hexadecimal para otras regiones (`ULES01243`, `ULES01242`, `ULUS10467`).
-  - Detección automática de `ms0:/` y `ef0:/` (PSP Go) y validación de opcodes MIPS antes de aplicar parches en memoria.
-- **Compilación reproducible:**
-  - Script autocontenido `build.py` + workflow de GitHub Actions (`.github/workflows/build.yml`) que compila ambos `.prx` y empaqueta ambos `.zip`.
+  - Resuelve automáticamente el puntero del diccionario activo en tiempo de ejecución (probado en PSP 3010 real tanto en inglés como en español).
+- **Carga más segura y validador en PC (`tools/check_customs.py`):**
+  - Evita crasheos por `NULL` en pistas vacías/instrumentales (`0` gemas o `0` barras), limita los solos de UI (`MAX_UI_SOLOS = 4`), opción `disable_solos = 1`, fallback automático de preview y script validador/instalador en Python.
 
 ### Instalación del Plugin
 
@@ -192,26 +191,25 @@ Plugin para PSP / PPSSPP que permite cargar canciones personalizadas (*customs*)
 - Charts y metadatos (`.rbu`): revisa [maodus/mid2rbu](https://github.com/maodus/mid2rbu).
 - Si prefieres desactivar las frases de solo en canciones custom, activa **No Solos** dentro del juego (`Extras -> Modify Game`).
 
-#### Instalación de una Canción Custom
+#### Instalación de una Canción Custom (Modo directo `v2.3.0-fork`)
 
 > **ADVERTENCIA:** Haz una copia de seguridad de tu partida guardada (*save*) antes de instalar canciones custom.
 
-Necesitas tener el DLC **YOURENOROCKNROLLFUN** y un DLC plantilla (se recomienda **CONSTANTMOTION**, de 06:57 de duración) dentro de `ms0:/PSP/GAME/ULUS10418/MUSIC/` (o `PPSSPP/PSP/GAME/ULUS10418/MUSIC/`).
+¡Ya no necesitas duplicar archivos `.EDAT` ni depender de `YOURENOROCKNROLLFUN` o `CONSTANTMOTION`! Solo crea una carpeta dentro de `CUSTOMS/` y coloca tu `.ATM` y `.RBU`:
 
-1. Duplica la carpeta `CONSTANTMOTION/` y renómbrala con el prefijo **`Z`** (por ejemplo, `ZMICANCION/`).
-2. Elimina `CONSTANTMOTION.ATM` y copia tus archivos `ZMICANCION.ATM` y `ZMICANCION.rbu` dentro de `ZMICANCION/` (con el mismo nombre de la carpeta en **MAYÚSCULAS**).
-3. Renombra o coloca `ZMICANCION_PREVIEW.AT3` (si falta, `v2.1.0-fork` usará automáticamente `CONSTANTMOTION_PREVIEW.AT3` como respaldo).
-
-Estructura esperada de la carpeta:
 ```text
-PSP/GAME/ULUS10418/MUSIC/ZMICANCION/
-├── TEXT/
-├── BEATMATCH.STR.EDAT
-├── JB000466.STR.EDAT
-├── JS000466.STR.EDAT
-├── ZMICANCION.ATM
-├── ZMICANCION.rbu
-└── ZMICANCION_PREVIEW.AT3   (opcional en v2.1.0-fork; usa fallback automático)
+PSP/GAME/ULUS10418/CUSTOMS/MICANCION/
+├── MICANCION.ATM           (obligatorio: audio custom)
+├── MICANCION.RBU           (obligatorio: chart y metadatos)
+└── MICANCION_PREVIEW.AT3   (opcional: usa fallback automático si falta)
+```
+
+*(Las carpetas antiguas en `PSP/GAME/ULUS10418/MUSIC/ZMICANCION/` siguen siendo 100% compatibles).*
+
+También puedes validar o instalar customs desde PC antes de desconectar la PSP:
+```bash
+python tools/check_customs.py <ruta_a_PSP/GAME/ULUS10418>
+python tools/check_customs.py --install --root <ruta_a_ULUS10418> --id MICANCION --atm song.ATM --rbu song.rbu
 ```
 
 ### Compilar desde el Código Fuente

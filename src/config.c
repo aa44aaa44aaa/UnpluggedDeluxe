@@ -13,7 +13,9 @@ void config_set_defaults(UDConfig *cfg) {
   cfg->enable_log = 1;
   cfg->debug_dump = 0;
   cfg->auto_end_song = 1;
+  cfg->patch_song_duration = 1;
   cfg->disable_solos = 0;
+  cfg->template_mode = 0;
   cfg->custom_tag_mode = 1;
   strcpy(cfg->custom_tag, "[CUSTOM]");
   cfg->heap_size_kb = 512;
@@ -139,8 +141,15 @@ int config_load(const char *plugin_dir, UDConfig *cfg) {
         cfg->debug_dump = parse_int(val) ? 1 : 0;
       } else if (stricmp_fixed(key, "auto_end_song", 32) == 0) {
         cfg->auto_end_song = parse_int(val) ? 1 : 0;
+      } else if (stricmp_fixed(key, "patch_song_duration", 32) == 0) {
+        cfg->patch_song_duration = parse_int(val) ? 1 : 0;
       } else if (stricmp_fixed(key, "disable_solos", 32) == 0) {
         cfg->disable_solos = parse_int(val) ? 1 : 0;
+      } else if (stricmp_fixed(key, "template_mode", 32) == 0) {
+        int tm = parse_int(val);
+        if (tm >= 0 && tm <= 2) {
+          cfg->template_mode = tm;
+        }
       } else if (stricmp_fixed(key, "custom_tag_mode", 32) == 0) {
         int m = parse_int(val);
         if (m >= 0 && m <= 2) {

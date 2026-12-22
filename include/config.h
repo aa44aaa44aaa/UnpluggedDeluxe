@@ -8,7 +8,9 @@ typedef struct {
   int enable_log;
   int debug_dump;
   int auto_end_song;
+  int patch_song_duration; // 1 = patch exact song_end_ms (removes 06:57 template length limit!)
   int disable_solos;
+  int template_mode; // 0 = auto (virtual DLC if any DLC exists, else 0-DLC disc0), 1 = force 0-DLC disc0, 2 = force DLC
   int custom_tag_mode; // 0 = off, 1 = artist suffix ("Artist [CUSTOM]"), 2 = title prefix ("[CUSTOM] Title")
   char custom_tag[16];
   int heap_size_kb;

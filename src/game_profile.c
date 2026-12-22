@@ -45,7 +45,8 @@ static const GameProfile PROFILE_US_ULUS10418 = {
 
   .game_obj_ptr_addr     = 0x08B7D5A8U,
   .song_active_flag_addr = 0x08B4E3B8U,
-  .force_end_flag_addr   = 0x08B7D58CU
+  .force_end_flag_addr   = 0x08B7D58CU,
+  .song_end_ms_offset    = 0x124U
 };
 
 // Placeholder profiles for EU/Lite regions so region detection works cleanly

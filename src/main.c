@@ -28,7 +28,7 @@
 #define MODULE_NAME "UnpluggedDeluxe"
 
 #define MODULE_VERSION_MAJOR 2
-#define MODULE_VERSION_MINOR 2
+#define MODULE_VERSION_MINOR 3
 
 PSP_MODULE_INFO(MODULE_NAME, 0, MODULE_VERSION_MAJOR, MODULE_VERSION_MINOR);
 // CRITICAL: Never let newlib reserve user RAM in a game plugin!
@@ -58,6 +58,10 @@ static char g_tagged_titles[MAX_CUSTOMS][64] __attribute__((aligned(4)));
 static char g_tagged_artists[MAX_CUSTOMS][64] __attribute__((aligned(4)));
 static BumpAllocator allocator __attribute__((aligned(4)));
 static CustomManager custom_man __attribute__((aligned(4)));
+static int g_using_disc_template = 0;
+
+static const char *DISC_TEMPLATE_BEATMATCH = "disc0:/PSP_GAME/USRDIR/MUSIC/AQUALUNG/BEATMATCH.STR";
+static const char *DISC_TEMPLATE_PREVIEW   = "disc0:/PSP_GAME/USRDIR/MUSIC/AQUALUNG/AQUALUNG_PREVIEW.AT3";
 
 static int main_init(void);
 
@@ -287,12 +291,13 @@ int inject_custom(int unk, int start_track) {
   }
 
   CustomSong *custom = get_custom(&custom_man, custom_name);
-  if (!custom) {
+  const CustomPaths *paths = get_custom_paths(&custom_man, custom_name);
+  if (!custom || !paths) {
     return start_track;
   }
 
-  to_upper_str(custom_name);
-  if (create_custom_path(custom_name, custom_path)) {
+  if (build_custom_file_path(paths, paths->rbu_name, custom_path, sizeof(custom_path)) != 0) {
+    ud_log("ERROR: Missing .RBU path for custom '%s'", custom_name);
     return start_track;
   }
 
@@ -343,6 +348,10 @@ int inject_custom(int unk, int start_track) {
   } else {
     load_solos(&allocator, &g_profile);
   }
+
+  if (g_config.patch_song_duration) {
+    apply_custom_song_duration(&g_profile);
+  }
   end_custom_load();
 
   const int initial_track = custom->initial_track;
@@ -381,12 +390,13 @@ static int file_exists_stat(const char *path) {
  */
 static int (*npdrm_sceIoOpenAsync)(const char *filename, int flags, int mode) = NULL;
 static int snoop_open_async(const char *filename, int flags, int mode) {
-  static char fallback_preview[MAX_FILE_PATH_LEN];
+  static char redirect_path[MAX_FILE_PATH_LEN];
   static char last_logged_music[MAX_FILE_PATH_LEN];
   static int music_open_logs = 0;
   const char *open_path = filename;
 
   if (filename) {
+    // Always preserve original requested path in last_file so inject_custom identifies the song
     strncpy(last_file, filename, MAX_FILE_PATH_LEN - 1);
     last_file[MAX_FILE_PATH_LEN - 1] = '\0';
 
@@ -402,38 +412,35 @@ static int snoop_open_async(const char *filename, int flags, int mode) {
 
     char custom_name[MAX_CUSTOM_LEN];
     if (extract_custom_name(last_file, custom_name) == 0) {
-      if (ends_with_ci(filename, "_PREVIEW.AT3") && !file_exists_stat(filename)) {
-        // Missing custom preview causes song-select freeze; fall back to template preview if available
-        char dir_buf[MAX_FILE_PATH_LEN];
-        extract_dir_from_path(filename, dir_buf, sizeof(dir_buf));
-        fallback_preview[0] = '\0';
-
-        if (dir_buf[0] != '\0' && strlen(dir_buf) + 32 < sizeof(fallback_preview)) {
-          strcpy(fallback_preview, dir_buf);
-          strcat(fallback_preview, "CONSTANTMOTION_PREVIEW.AT3");
-          if (file_exists_stat(fallback_preview)) {
-            open_path = fallback_preview;
+      const CustomPaths *paths = get_custom_paths(&custom_man, custom_name);
+      if (paths) {
+        if (ends_with_ci(filename, ".ATM")) {
+          if (build_custom_file_path(paths, paths->atm_name, redirect_path, sizeof(redirect_path)) == 0) {
+            open_path = redirect_path;
+          }
+          ud_log("Opening custom ATM: %s", open_path);
+        } else if (ends_with_ci(filename, "BEATMATCH.STR.EDAT") ||
+                   ends_with_ci(filename, "BEATMATCH.STR")) {
+          if (paths->has_local_beatmatch && file_exists_stat(filename)) {
+            open_path = filename;
+          } else if (!g_using_disc_template && custom_man.shared_beatmatch_path[0] != '\0') {
+            open_path = custom_man.shared_beatmatch_path;
+            ud_log("Virtual BEATMATCH (%s) -> %s", custom_name, open_path);
+          } else {
+            open_path = DISC_TEMPLATE_BEATMATCH;
+            ud_log("Virtual BEATMATCH (%s) -> %s", custom_name, open_path);
+          }
+        } else if (ends_with_ci(filename, "_PREVIEW.AT3")) {
+          if (paths->preview_name[0] != '\0' &&
+              build_custom_file_path(paths, paths->preview_name, redirect_path, sizeof(redirect_path)) == 0 &&
+              file_exists_stat(redirect_path)) {
+            open_path = redirect_path;
+          } else if (!g_using_disc_template && custom_man.shared_preview_path[0] != '\0') {
+            open_path = custom_man.shared_preview_path;
+          } else {
+            open_path = DISC_TEMPLATE_PREVIEW;
           }
         }
-
-        if (open_path == filename) {
-          const char *dlc_dir = get_dlc_directory();
-          if (dlc_dir && strlen(dlc_dir) + 48 < sizeof(fallback_preview)) {
-            strcpy(fallback_preview, dlc_dir);
-            strcat(fallback_preview, "CONSTANTMOTION/CONSTANTMOTION_PREVIEW.AT3");
-            if (file_exists_stat(fallback_preview)) {
-              open_path = fallback_preview;
-            }
-          }
-        }
-
-        if (open_path != filename) {
-          ud_log("Preview missing ('%s') -> using fallback '%s'", filename, open_path);
-        } else {
-          ud_log("WARNING: Preview missing ('%s') and no fallback found", filename);
-        }
-      } else if (ends_with_ci(filename, ".ATM")) {
-        ud_log("Opening custom ATM: %s", filename);
       }
     }
   }
@@ -524,6 +531,66 @@ static uint32_t resolve_active_dict_slot(void) {
   return slot;
 }
 
+static const SongInfo *select_song_info_template(int orig_count) {
+  static int logged = 0;
+  uint32_t stride = (uint32_t)sizeof(SongInfo);
+  uint32_t base_addr = g_profile.song_info_last_addr - (uint32_t)(orig_count - 1) * stride;
+
+  const SongInfo *disc_tmpl = NULL;
+  const SongInfo *dlc_tmpl = NULL;
+
+  if (orig_count >= 2 && orig_count <= 256 && IS_VALID_USER_PTR(base_addr)) {
+    for (int i = 0; i < orig_count; i++) {
+      const SongInfo *si = (const SongInfo *)(base_addr + (uint32_t)i * stride);
+      uint32_t src_type = *(const uint32_t *)((const uint8_t *)si + 0x0C0);
+      uint32_t dlc_ptr  = *(const uint32_t *)((const uint8_t *)si + 0x108);
+
+      if (src_type == 1U) {
+        if (!disc_tmpl) disc_tmpl = si;
+        if (IS_VALID_USER_PTR(si->internal_name_1) &&
+            stricmp_fixed(si->internal_name_1, "aqualung", 16) == 0) {
+          disc_tmpl = si;
+        }
+      } else if (src_type == 2U && IS_VALID_USER_PTR(dlc_ptr)) {
+        // Any installed DLC works (no longer depends specifically on YOURENOROCKNROLLFUN!)
+        dlc_tmpl = si;
+      }
+    }
+  }
+
+  const SongInfo *chosen = NULL;
+  if (g_config.template_mode == 1) {
+    // Forced 0-DLC disc0 mode
+    chosen = disc_tmpl ? disc_tmpl : (const SongInfo *)(g_profile.song_info_last_addr);
+    g_using_disc_template = (chosen == disc_tmpl && disc_tmpl != NULL) ? 1 : 0;
+  } else if (g_config.template_mode == 2) {
+    // Forced DLC mode
+    chosen = dlc_tmpl ? dlc_tmpl : (const SongInfo *)(g_profile.song_info_last_addr);
+    g_using_disc_template = 0;
+  } else {
+    // Auto mode: use any installed DLC + shared virtual BEATMATCH (keeps native DLC badge),
+    // or automatically switch to 0-DLC disc0 mode (AQUALUNG) if no DLCs are installed!
+    if (dlc_tmpl && custom_man.shared_beatmatch_path[0] != '\0') {
+      chosen = dlc_tmpl;
+      g_using_disc_template = 0;
+    } else if (disc_tmpl) {
+      chosen = disc_tmpl;
+      g_using_disc_template = 1;
+    } else {
+      chosen = (const SongInfo *)(g_profile.song_info_last_addr);
+      g_using_disc_template = 0;
+    }
+  }
+
+  if (!logged) {
+    logged = 1;
+    ud_log("SongInfo template: '%s' (mode=%s)",
+           IS_VALID_USER_PTR(chosen->internal_name_1) ? chosen->internal_name_1 : "?",
+           g_using_disc_template ? "0-DLC disc0" : "virtual DLC");
+  }
+  return chosen;
+}
+
 static int (*verify_files)(uint32_t *param_1, uint32_t *param_2) = NULL;
 static int h_verify_files(uint32_t *param_1, uint32_t *param_2) {
   static int orig_count = -1;
@@ -606,11 +673,12 @@ static int h_verify_files(uint32_t *param_1, uint32_t *param_2) {
     }
   }
 
+  const SongInfo *tmpl = select_song_info_template(orig_count);
   SongInfo *song_info = (SongInfo *)(g_profile.song_info_last_addr);
   for (uint32_t i = 0; i < custom_count; i++) {
-    // Copy previous DLC song into next SongInfo slot
-    memcpy(song_info + 1, song_info, sizeof(SongInfo));
+    // Copy selected SongInfo template (any installed DLC or disc AQUALUNG) into next slot
     song_info += 1;
+    memcpy(song_info, tmpl, sizeof(SongInfo));
 
     const uint32_t dict_offset = 2 * i;
     const uint32_t dict_idx = (uint32_t)orig_text_count + dict_offset;

@@ -6,7 +6,7 @@
 #include <pspiofilemgr.h>
 #include <psputilsforkernel.h>
 
-PSP_MODULE_INFO("UDBootstrap", PSP_MODULE_KERNEL, 2, 2);
+PSP_MODULE_INFO("UDBootstrap", PSP_MODULE_KERNEL, 2, 3);
 PSP_NO_CREATE_MAIN_THREAD();
 
 static char g_plugin_dir[256];
@@ -127,7 +127,7 @@ static int bootstrap_thread(SceSize args, void *argp) {
   (void)argp;
 
   k_log_reset();
-  k_log_str("=== UDBootstrap v2.2.0-fork ===\n");
+  k_log_str("=== UDBootstrap v2.3.0-fork ===\n");
   k_log_pair("Plugin dir: ", g_plugin_dir);
 
   // Wait politely (10ms interval, up to 15s) for Rock Band Unplugged main module.

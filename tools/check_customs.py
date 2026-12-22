@@ -6,7 +6,7 @@ before copying custom songs to a PSP Memory Stick or PPSSPP folder.
 
 Usage:
   python tools/check_customs.py <path_to_ULUS10418_or_MUSIC_folder>
-  python tools/check_customs.py --install --music <MUSIC_dir> --id ZMYSONG --atm song.ATM --rbu song.rbu [--preview song_PREVIEW.AT3]
+  python tools/check_customs.py --install --root <ULUS10418_dir> --id MYSONG --atm song.ATM --rbu song.rbu [--preview song_PREVIEW.AT3]
 """
 import argparse
 import os
@@ -149,50 +149,30 @@ def validate_atm(atm_path: Path):
     return errors, warnings
 
 
-def check_custom_folder(folder: Path):
+def check_custom_folder(folder: Path, is_customs_dir: bool = False):
     name = folder.name
     upper = name.upper()
     errors = []
     warnings = []
 
-    if not upper.startswith("Z"):
-        errors.append(f"Folder '{name}' does not start with 'Z'")
-    if name != upper:
-        warnings.append(f"Folder name '{name}' is not UPPERCASE (recommended: '{upper}')")
-    if len(name) >= 48:
-        errors.append(f"Folder name too long ({len(name)} >= 48 chars)")
+    if not is_customs_dir and not upper.startswith("Z"):
+        errors.append(f"Folder '{name}' inside MUSIC/ does not start with 'Z'")
+    if len(name) >= 47:
+        errors.append(f"Folder name too long ({len(name)} >= 47 chars)")
 
-    rbu = folder / f"{upper}.RBU"
-    if not rbu.exists():
-        # Case-insensitive lookup
-        rbu_hits = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == ".rbu"]
-        if rbu_hits:
-            rbu = rbu_hits[0]
-            if rbu.name.upper() != f"{upper}.RBU":
-                errors.append(f"Found '{rbu.name}', but expected '{upper}.RBU'")
-        else:
-            errors.append(f"Missing required chart file '{upper}.RBU'")
-            rbu = None
+    rbu_hits = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == ".rbu"]
+    rbu = rbu_hits[0] if rbu_hits else None
+    if not rbu:
+        errors.append("Missing required .RBU chart file")
 
-    atm = folder / f"{upper}.ATM"
-    if not atm.exists():
-        atm_hits = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == ".atm"]
-        if atm_hits:
-            atm = atm_hits[0]
-            if atm.name.upper() != f"{upper}.ATM":
-                errors.append(f"Found '{atm.name}', but expected '{upper}.ATM'")
-        else:
-            errors.append(f"Missing required audio file '{upper}.ATM'")
-            atm = None
+    atm_hits = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == ".atm"]
+    atm = atm_hits[0] if atm_hits else None
+    if not atm:
+        errors.append("Missing required .ATM audio file")
 
-    preview = folder / f"{upper}_PREVIEW.AT3"
-    if not preview.exists():
-        warnings.append(
-            f"Missing '{upper}_PREVIEW.AT3' (v2.1.0-fork+ falls back to CONSTANTMOTION_PREVIEW.AT3 automatically)"
-        )
-
-    if not (folder / "BEATMATCH.STR.EDAT").exists():
-        warnings.append("Missing BEATMATCH.STR.EDAT (required until 0-DLC mode is enabled)")
+    at3_hits = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == ".at3"]
+    if not at3_hits:
+        warnings.append("No .AT3 preview found (v2.3.0-fork uses automatic fallback)")
 
     rbu_info = None
     if rbu:
@@ -213,40 +193,50 @@ def cmd_check(target: Path) -> int:
         print(f"ERROR: Path not found: {target}")
         return 1
 
-    # Detect if user passed ULUS10418 root or MUSIC/ directly
-    music_dir = target / "MUSIC" if (target / "MUSIC").is_dir() else target
-    parent_dir = music_dir.parent
+    # Detect if user passed ULUS10418 root, CUSTOMS/, or MUSIC/
+    if (target / "MUSIC").is_dir() or (target / "CUSTOMS").is_dir():
+        root_dir = target
+    elif target.name.upper() in ("MUSIC", "CUSTOMS"):
+        root_dir = target.parent
+    else:
+        root_dir = target
 
-    print(f"Scanning MUSIC directory: {music_dir}\n")
+    customs_dir = root_dir / "CUSTOMS"
+    music_dir = root_dir / "MUSIC"
 
-    # Warn if any Z* folder was accidentally placed outside MUSIC/
-    if parent_dir.is_dir() and parent_dir != music_dir:
-        stray = [
-            p for p in parent_dir.iterdir()
-            if p.is_dir() and p.name.upper().startswith("Z")
-        ]
-        for s in stray:
-            print(f"[!] MISPLACED FOLDER: '{s}' is outside MUSIC/! Move it into '{music_dir / s.name.upper()}'")
-        if stray:
-            print()
+    print(f"Scanning game directory: {root_dir}\n")
 
-    # Check template DLC presence
-    has_yournrf = (music_dir / "YOURENOROCKNROLLFUN").is_dir()
-    has_cm = (music_dir / "CONSTANTMOTION").is_dir()
-    print(f"Template DLC check: YOURENOROCKNROLLFUN={'OK' if has_yournrf else 'MISSING'} | CONSTANTMOTION={'OK' if has_cm else 'MISSING'}\n")
+    # Warn if any Z* folder was accidentally placed directly in ULUS10418/
+    stray = [
+        p for p in root_dir.iterdir()
+        if p.is_dir() and p.name.upper().startswith("Z")
+    ]
+    for s in stray:
+        print(f"[!] MISPLACED FOLDER: '{s}' is outside CUSTOMS/ or MUSIC/! Move it into '{customs_dir / s.name}'")
+    if stray:
+        print()
 
-    customs = sorted(
-        [p for p in music_dir.iterdir() if p.is_dir() and p.name.upper().startswith("Z")]
-    )
-    if not customs:
-        print("No Z* custom song folders found inside MUSIC/.")
+    folders_to_check = []
+    if customs_dir.is_dir():
+        for p in sorted(customs_dir.iterdir()):
+            if p.is_dir() and not p.name.startswith("."):
+                folders_to_check.append((p, True))
+
+    if music_dir.is_dir():
+        for p in sorted(music_dir.iterdir()):
+            if p.is_dir() and p.name.upper().startswith("Z"):
+                folders_to_check.append((p, False))
+
+    if not folders_to_check:
+        print("No custom song folders found in CUSTOMS/ or MUSIC/Z*.")
         return 0
 
     total_errors = 0
-    for folder in customs:
-        info, errs, warns = check_custom_folder(folder)
+    for folder, is_customs in folders_to_check:
+        info, errs, warns = check_custom_folder(folder, is_customs_dir=is_customs)
         status = "FAIL" if errs else ("WARN" if warns else "OK")
-        header = f"[{status}] {folder.name}"
+        tag = "CUSTOMS" if is_customs else "MUSIC"
+        header = f"[{status}] ({tag}) {folder.name}"
         if info:
             header += f" — {info['title']} - {info['artist']} (v{info['version']}, {info['size']} B)"
         print(header)
@@ -260,15 +250,13 @@ def cmd_check(target: Path) -> int:
         for w in warns:
             print(f"       WARN:  {w}")
 
-    print(f"\nChecked {len(customs)} custom folder(s), {total_errors} error(s).")
+    print(f"\nChecked {len(folders_to_check)} custom folder(s), {total_errors} error(s).")
     return 1 if total_errors else 0
 
 
 def cmd_install(args) -> int:
-    music_dir = Path(args.music)
+    root_dir = Path(args.root)
     song_id = args.id.upper()
-    if not song_id.startswith("Z"):
-        song_id = "Z" + song_id
 
     atm_src = Path(args.atm)
     rbu_src = Path(args.rbu)
@@ -285,34 +273,15 @@ def cmd_install(args) -> int:
             print(f"  ERROR: {e}")
         return 1
 
-    template = music_dir / args.template
-    if not template.is_dir():
-        print(f"ERROR: Template DLC folder not found: {template}")
-        return 1
-
-    dest = music_dir / song_id
-    if dest.exists():
-        print(f"ERROR: Destination already exists: {dest}")
-        return 1
-
-    shutil.copytree(template, dest)
-    # Remove template .ATM and old preview
-    for f in dest.iterdir():
-        if f.is_file() and f.suffix.lower() == ".atm":
-            f.unlink()
+    dest = root_dir / "CUSTOMS" / song_id
+    dest.mkdir(parents=True, exist_ok=True)
 
     shutil.copy2(atm_src, dest / f"{song_id}.ATM")
     shutil.copy2(rbu_src, dest / f"{song_id}.RBU")
-
     if args.preview:
         shutil.copy2(Path(args.preview), dest / f"{song_id}_PREVIEW.AT3")
-    else:
-        # Rename template preview if present
-        old_previews = [f for f in dest.iterdir() if f.is_file() and f.name.upper().endswith("_PREVIEW.AT3")]
-        if old_previews:
-            old_previews[0].rename(dest / f"{song_id}_PREVIEW.AT3")
 
-    print(f"Installed '{song_id}' ({info['title']} - {info['artist']}) -> {dest}")
+    print(f"Installed '{song_id}' ({info['title']} - {info['artist']}) -> {dest} (2-file drop-in, 0 template files copied!)")
     for w in r_warn + a_warn:
         print(f"  WARN: {w}")
     return 0
@@ -320,19 +289,18 @@ def cmd_install(args) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Validate or install UnpluggedDeluxe custom songs.")
-    parser.add_argument("target", nargs="?", help="Path to ULUS10418 or MUSIC directory to validate")
-    parser.add_argument("--install", action="store_true", help="Install a custom song from .ATM + .rbu")
-    parser.add_argument("--music", help="Path to PSP/GAME/ULUS10418/MUSIC directory (for --install)")
-    parser.add_argument("--id", help="Custom song folder ID, e.g. ZMYSONG (for --install)")
+    parser.add_argument("target", nargs="?", help="Path to ULUS10418, CUSTOMS, or MUSIC directory to validate")
+    parser.add_argument("--install", action="store_true", help="Install a custom song cleanly into CUSTOMS/ (no DLC template needed)")
+    parser.add_argument("--root", help="Path to PSP/GAME/ULUS10418 directory (for --install)")
+    parser.add_argument("--id", help="Custom song folder name, e.g. MYSONG (for --install)")
     parser.add_argument("--atm", help="Path to custom .ATM file (for --install)")
     parser.add_argument("--rbu", help="Path to custom .rbu file (for --install)")
     parser.add_argument("--preview", help="Optional path to custom _PREVIEW.AT3 file")
-    parser.add_argument("--template", default="CONSTANTMOTION", help="Template DLC folder name (default: CONSTANTMOTION)")
     args = parser.parse_args()
 
     if args.install:
-        if not (args.music and args.id and args.atm and args.rbu):
-            parser.error("--install requires --music, --id, --atm, and --rbu")
+        if not (args.root and args.id and args.atm and args.rbu):
+            parser.error("--install requires --root, --id, --atm, and --rbu")
         return cmd_install(args)
 
     if not args.target:
