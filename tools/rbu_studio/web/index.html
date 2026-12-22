@@ -80,9 +80,48 @@
           </div>
           <div class="row mt-12">
             <button class="btn btn-primary" id="btnCreateNew">Crear proyecto nuevo</button>
-            <button class="btn btn-secondary" id="btnLoadAudioOnly">Cargar audio (.mp3/.wav/.ogg)</button>
-            <input type="file" id="audioOnlyInput" accept=".mp3,.ogg,.wav,.flac,.m4a,.opus" hidden />
+            <button class="btn btn-secondary" id="btnExtractAtm" title="Desencripta un .ATM cargado en 5 stems reproducibles en el editor">Extraer 5 stems del .ATM</button>
           </div>
+
+          <hr class="sep" />
+          <h3>Pistas de audio por separado (5 Stems para .ATM)</h3>
+          <p class="muted">
+            Carga pistas individuales (<code>drums</code>, <code>bass</code>, <code>guitar</code>, <code>vocals</code>, <code>backing/fill</code>)
+            o una sola canción en <strong>Backing</strong>. Las pistas vacías se rellenan con silencio sincronizado.
+          </p>
+          <div class="stems-list" id="stemsUploadList">
+            <div class="stem-row" data-slot="0">
+              <span class="stem-tag t0">0 &bull; Drums</span>
+              <span class="stem-file" id="stemFile0">Vacío (silencio)</span>
+              <button class="btn btn-secondary btn-sm stem-pick" data-slot="0">Cargar</button>
+              <button class="btn btn-danger btn-sm stem-clear" data-slot="0" title="Quitar">&times;</button>
+            </div>
+            <div class="stem-row" data-slot="1">
+              <span class="stem-tag t1">1 &bull; Bass</span>
+              <span class="stem-file" id="stemFile1">Vacío (silencio)</span>
+              <button class="btn btn-secondary btn-sm stem-pick" data-slot="1">Cargar</button>
+              <button class="btn btn-danger btn-sm stem-clear" data-slot="1" title="Quitar">&times;</button>
+            </div>
+            <div class="stem-row" data-slot="2">
+              <span class="stem-tag t2">2 &bull; Guitar</span>
+              <span class="stem-file" id="stemFile2">Vacío (silencio)</span>
+              <button class="btn btn-secondary btn-sm stem-pick" data-slot="2">Cargar</button>
+              <button class="btn btn-danger btn-sm stem-clear" data-slot="2" title="Quitar">&times;</button>
+            </div>
+            <div class="stem-row" data-slot="3">
+              <span class="stem-tag t3">3 &bull; Vocals</span>
+              <span class="stem-file" id="stemFile3">Vacío (silencio)</span>
+              <button class="btn btn-secondary btn-sm stem-pick" data-slot="3">Cargar</button>
+              <button class="btn btn-danger btn-sm stem-clear" data-slot="3" title="Quitar">&times;</button>
+            </div>
+            <div class="stem-row" data-slot="4">
+              <span class="stem-tag t4">4 &bull; Backing</span>
+              <span class="stem-file" id="stemFile4">Vacío (silencio)</span>
+              <button class="btn btn-secondary btn-sm stem-pick" data-slot="4">Cargar</button>
+              <button class="btn btn-danger btn-sm stem-clear" data-slot="4" title="Quitar">&times;</button>
+            </div>
+          </div>
+          <input type="file" id="stemFileInput" accept=".mp3,.ogg,.wav,.flac,.m4a,.opus" hidden />
 
           <hr class="sep" />
           <h3>Validar archivo .ATM existente</h3>
@@ -154,6 +193,13 @@
 
         <span class="audio-tag" id="audioBadge">Sin audio (usando reloj interno)</span>
         <button class="btn btn-danger btn-sm" id="btnClearTrack" title="Borrar todas las notas de la pista y dificultad actual">Limpiar pista</button>
+      </div>
+
+      <div class="mixer-bar" id="mixerBar">
+        <label class="inline-ctrl check" title="Escucha solo el stem del instrumento que estás mapeando ahora">
+          <input type="checkbox" id="chkIsolateActive" /> <strong>Aislar pista activa</strong>
+        </label>
+        <div class="mixer-channels" id="mixerChannels"></div>
       </div>
 
       <div class="canvas-wrap" id="canvasWrap">

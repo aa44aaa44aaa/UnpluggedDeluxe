@@ -5,6 +5,14 @@
   const LANE_COLORS = ["#ef4444", "#eab308", "#22c55e", "#3b82f6"];
   const LANE_LABELS = ["← Rojo", "↑ Amar.", "△ Verde", "○ Azul"];
   const TRACK_NAMES = ["Drums", "Bass", "Guitar", "Vocals"];
+  const STEM_NAMES = ["Drums", "Bass", "Guitar", "Vocals", "Backing"];
+  const STEM_WAVE_COLORS = [
+    "rgba(239, 68, 68, 0.22)",
+    "rgba(234, 179, 8, 0.22)",
+    "rgba(34, 197, 94, 0.22)",
+    "rgba(59, 130, 246, 0.22)",
+    "rgba(168, 85, 247, 0.18)",
+  ];
 
   let state = {
     chart: null,
@@ -17,16 +25,25 @@
     scrollSec: 0,
     playing: false,
     playSec: 0,
+    playStartCtxTime: 0,
+    playStartOffsetSec: 0,
     lastFrameTs: 0,
     hasAudio: false,
-    waveform: null, // Float32Array peaks
+    stemsMeta: {},          // { "0": "drums.ogg", ... }
+    stemBuffers: {},        // { 0: AudioBuffer, ... }
+    stemWaveforms: {},      // { 0: Float32Array, ... }
+    stemSources: {},        // active AudioBufferSourceNodes while playing
+    stemGains: {},          // active GainNodes while playing
+    stemVol: [1, 1, 1, 1, 1],
+    stemMute: [false, false, false, false, false],
+    isolateActive: false,
+    pendingStemSlot: 0,
     audioDurSec: 0,
     dragAction: null,
     lastMetroBeat: -1,
   };
 
   let audioCtx = null;
-  const audioEl = document.getElementById("audioEl");
   const canvas = document.getElementById("highwayCanvas");
   const ctx = canvas.getContext("2d");
 
@@ -109,47 +126,151 @@
     el.className = "status-box" + (cls ? " " + cls : "");
   }
 
-  // --- Audio & Waveform ---
-  async function loadAudioTrack(audioName) {
-    if (!audioName) {
-      state.hasAudio = false;
-      state.waveform = null;
-      audioEl.removeAttribute("src");
-      document.getElementById("audioBadge").textContent = "Sin audio (usando reloj interno)";
+  // --- Multi-Stem Web Audio & Per-Track Waveforms ---
+  function ensureAudioCtx() {
+    if (!audioCtx) {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    }
+    if (audioCtx.state === "suspended") {
+      audioCtx.resume().catch(() => {});
+    }
+    return audioCtx;
+  }
+
+  function computePeaks(audioBuffer) {
+    const ch = audioBuffer.getChannelData(0);
+    const peaksPerSec = 50;
+    const totalPeaks = Math.ceil(audioBuffer.duration * peaksPerSec);
+    const step = Math.max(1, Math.floor(ch.length / totalPeaks));
+    const peaks = new Float32Array(totalPeaks);
+    for (let i = 0; i < totalPeaks; i++) {
+      let mx = 0;
+      const base = i * step;
+      const end = Math.min(ch.length, base + step);
+      for (let j = base; j < end; j += 4) {
+        const a = Math.abs(ch[j]);
+        if (a > mx) mx = a;
+      }
+      peaks[i] = mx;
+    }
+    return peaks;
+  }
+
+  function effectiveStemGain(slot) {
+    if (state.stemMute[slot]) return 0;
+    if (state.isolateActive) {
+      // If active instrument has its own stem loaded, solo it; otherwise keep backing audible
+      const hasOwn = !!state.stemBuffers[state.track];
+      if (hasOwn) {
+        return slot === state.track ? state.stemVol[slot] : 0;
+      }
+      return slot === 4 ? state.stemVol[slot] : 0;
+    }
+    return state.stemVol[slot];
+  }
+
+  function applyMixerGains() {
+    for (let s = 0; s < 5; s++) {
+      if (state.stemGains[s]) {
+        state.stemGains[s].gain.value = effectiveStemGain(s);
+      }
+    }
+  }
+
+  function renderStemsUI() {
+    let loadedCount = 0;
+    for (let s = 0; s < 5; s++) {
+      const el = document.getElementById(`stemFile${s}`);
+      const fname = state.stemsMeta[String(s)];
+      if (fname) {
+        el.textContent = fname;
+        el.className = "stem-file loaded";
+        loadedCount++;
+      } else {
+        el.textContent = "Vacío (silencio)";
+        el.className = "stem-file";
+      }
+    }
+
+    const wrap = document.getElementById("mixerChannels");
+    wrap.innerHTML = "";
+    for (let s = 0; s < 5; s++) {
+      const has = !!state.stemsMeta[String(s)];
+      const div = document.createElement("div");
+      div.className = "mix-ch" + (has ? "" : " empty") + (s === state.track ? " active-track" : "");
+
+      const lbl = document.createElement("span");
+      lbl.textContent = STEM_NAMES[s];
+      lbl.style.fontWeight = "600";
+
+      const mBtn = document.createElement("button");
+      mBtn.type = "button";
+      mBtn.className = "mix-mute" + (state.stemMute[s] ? " muted" : "");
+      mBtn.textContent = "M";
+      mBtn.disabled = !has;
+      mBtn.addEventListener("click", () => {
+        state.stemMute[s] = !state.stemMute[s];
+        applyMixerGains();
+        renderStemsUI();
+      });
+
+      const vol = document.createElement("input");
+      vol.type = "range";
+      vol.min = "0";
+      vol.max = "100";
+      vol.value = String(Math.round(state.stemVol[s] * 100));
+      vol.disabled = !has;
+      vol.addEventListener("input", () => {
+        state.stemVol[s] = parseFloat(vol.value) / 100.0;
+        applyMixerGains();
+      });
+
+      div.append(lbl, mBtn, vol);
+      wrap.appendChild(div);
+    }
+
+    document.getElementById("audioBadge").textContent =
+      loadedCount > 0
+        ? `Stems cargados: ${loadedCount}/5 (Web Audio sincronizado)`
+        : "Sin audio (usando reloj interno)";
+  }
+
+  async function syncStemsFromMeta(stemsMeta) {
+    stopPlay(false);
+    state.stemsMeta = stemsMeta || {};
+    state.stemBuffers = {};
+    state.stemWaveforms = {};
+    state.audioDurSec = 0;
+    renderStemsUI();
+
+    const slots = Object.keys(state.stemsMeta).map((k) => parseInt(k, 10)).filter((n) => n >= 0 && n <= 4);
+    state.hasAudio = slots.length > 0;
+    if (!slots.length) {
+      draw();
       return;
     }
-    const url = `/api/audio?t=${Date.now()}`;
-    audioEl.src = url;
-    state.hasAudio = true;
-    document.getElementById("audioBadge").textContent = `Audio: ${audioName}`;
 
-    try {
-      const resp = await fetch(url);
-      const buf = await resp.arrayBuffer();
-      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      const decoded = await audioCtx.decodeAudioData(buf);
-      state.audioDurSec = decoded.duration;
-      const ch = decoded.getChannelData(0);
-      const peaksPerSec = 50;
-      const totalPeaks = Math.ceil(decoded.duration * peaksPerSec);
-      const step = Math.max(1, Math.floor(ch.length / totalPeaks));
-      const peaks = new Float32Array(totalPeaks);
-      for (let i = 0; i < totalPeaks; i++) {
-        let mx = 0;
-        const base = i * step;
-        const end = Math.min(ch.length, base + step);
-        for (let j = base; j < end; j += 4) {
-          const a = Math.abs(ch[j]);
-          if (a > mx) mx = a;
+    const ac = ensureAudioCtx();
+    await Promise.all(slots.map(async (slot) => {
+      try {
+        const resp = await fetch(`/api/stem-audio/${slot}?t=${Date.now()}`);
+        if (!resp.ok) return;
+        const ab = await resp.arrayBuffer();
+        const decoded = await ac.decodeAudioData(ab);
+        state.stemBuffers[slot] = decoded;
+        state.stemWaveforms[slot] = computePeaks(decoded);
+        if (decoded.duration > state.audioDurSec) {
+          state.audioDurSec = decoded.duration;
         }
-        peaks[i] = mx;
+      } catch (err) {
+        console.warn(`Stem ${slot} decode failed:`, err);
       }
-      state.waveform = peaks;
-      updateScrollRange();
-      draw();
-    } catch (err) {
-      console.warn("Waveform decode warning:", err);
-    }
+    }));
+
+    state.hasAudio = Object.keys(state.stemBuffers).length > 0;
+    renderStemsUI();
+    updateScrollRange();
+    draw();
   }
 
   // --- UI Sync ---
@@ -263,18 +384,22 @@
       ctx.stroke();
     }
 
-    // 2. Waveform behind lanes
-    if (state.waveform) {
+    // 2. Smart per-track waveform (shows the active instrument's stem, or Backing fallback!)
+    const activeWaveSlot = state.stemWaveforms[state.track]
+      ? state.track
+      : (state.stemWaveforms[4] ? 4 : Object.keys(state.stemWaveforms).map(Number)[0]);
+    const activeWave = activeWaveSlot !== undefined ? state.stemWaveforms[activeWaveSlot] : null;
+    if (activeWave) {
       const midY = TOP_RULER + LANE_H * 2;
       const amp = LANE_H * 1.75;
-      ctx.fillStyle = "rgba(96, 165, 250, 0.14)";
+      ctx.fillStyle = STEM_WAVE_COLORS[activeWaveSlot] || "rgba(96, 165, 250, 0.16)";
       const pps = 50;
       const i0 = Math.max(0, Math.floor(visStartSec * pps));
-      const i1 = Math.min(state.waveform.length - 1, Math.ceil(visEndSec * pps));
+      const i1 = Math.min(activeWave.length - 1, Math.ceil(visEndSec * pps));
       for (let i = i0; i <= i1; i++) {
         const x = secToX(i / pps);
         if (x < LEFT_MARGIN || x > w) continue;
-        const barH = state.waveform[i] * amp;
+        const barH = activeWave[i] * amp;
         ctx.fillRect(x, midY - barH, Math.max(1.5, state.pxPerSec / pps), barH * 2);
       }
     }
@@ -402,17 +527,50 @@
       `${fmtTime(state.playSec)} / ${fmtTime(getSongDurationSec())}`;
   }
 
-  // --- Playback Loop ---
+  // --- Multi-Stem Synchronized Playback Loop ---
+  function stopStemNodes() {
+    for (const k of Object.keys(state.stemSources)) {
+      try { state.stemSources[k].stop(); } catch (_) {}
+      try { state.stemSources[k].disconnect(); } catch (_) {}
+    }
+    state.stemSources = {};
+    state.stemGains = {};
+  }
+
+  function startStemNodes(offsetSec, speed) {
+    stopStemNodes();
+    const slots = Object.keys(state.stemBuffers).map(Number);
+    if (!slots.length) return;
+    const ac = ensureAudioCtx();
+    const startAt = ac.currentTime + 0.03;
+    state.playStartCtxTime = startAt;
+    state.playStartOffsetSec = offsetSec;
+
+    for (const s of slots) {
+      const buf = state.stemBuffers[s];
+      if (!buf || offsetSec >= buf.duration) continue;
+      const src = ac.createBufferSource();
+      const gain = ac.createGain();
+      src.buffer = buf;
+      src.playbackRate.value = speed;
+      gain.gain.value = effectiveStemGain(s);
+      src.connect(gain);
+      gain.connect(ac.destination);
+      src.start(startAt, Math.max(0, offsetSec));
+      state.stemSources[s] = src;
+      state.stemGains[s] = gain;
+    }
+  }
+
   function startPlay() {
     if (state.playing) return;
     state.playing = true;
     state.lastFrameTs = performance.now();
     state.lastMetroBeat = -1;
     document.getElementById("btnPlay").innerHTML = "&#10074;&#10074; Pausa (Space)";
+    const speed = parseFloat(document.getElementById("speedSelect").value) || 1;
     if (state.hasAudio) {
-      audioEl.playbackRate = parseFloat(document.getElementById("speedSelect").value) || 1;
-      audioEl.currentTime = Math.max(0, state.playSec);
-      audioEl.play().catch(() => {});
+      startStemNodes(state.playSec, speed);
     }
     requestAnimationFrame(tickPlayback);
   }
@@ -420,11 +578,10 @@
   function stopPlay(resetToZero = false) {
     state.playing = false;
     document.getElementById("btnPlay").innerHTML = "&#9654; Play (Space)";
-    if (state.hasAudio) audioEl.pause();
+    stopStemNodes();
     if (resetToZero) {
       state.playSec = 0;
       state.scrollSec = 0;
-      if (state.hasAudio) audioEl.currentTime = 0;
       updateScrollRange();
     }
     draw();
@@ -433,8 +590,9 @@
   function tickPlayback(now) {
     if (!state.playing) return;
     const speed = parseFloat(document.getElementById("speedSelect").value) || 1;
-    if (state.hasAudio && !audioEl.paused) {
-      state.playSec = audioEl.currentTime;
+    if (state.hasAudio && audioCtx && Object.keys(state.stemSources).length > 0) {
+      const elapsed = Math.max(0, audioCtx.currentTime - state.playStartCtxTime);
+      state.playSec = state.playStartOffsetSec + elapsed * speed;
     } else {
       const dt = (now - state.lastFrameTs) / 1000.0;
       state.playSec += dt * speed;
@@ -527,7 +685,10 @@
     // Ruler click -> seek playhead!
     if (y < TOP_RULER) {
       state.playSec = Math.max(0, clickSec);
-      if (state.hasAudio) audioEl.currentTime = state.playSec;
+      if (state.playing && state.hasAudio) {
+        const speed = parseFloat(document.getElementById("speedSelect").value) || 1;
+        startStemNodes(state.playSec, speed);
+      }
       draw();
       return;
     }
@@ -663,8 +824,15 @@
       document.querySelectorAll("#trackSelector .seg").forEach((x) => x.classList.remove("active"));
       b.classList.add("active");
       state.track = parseInt(b.dataset.track, 10);
+      applyMixerGains();
+      renderStemsUI();
       draw();
     });
+  });
+
+  document.getElementById("chkIsolateActive").addEventListener("change", (e) => {
+    state.isolateActive = e.target.checked;
+    applyMixerGains();
   });
 
   document.querySelectorAll("#diffSelector .seg").forEach((b) => {
@@ -699,7 +867,10 @@
   document.getElementById("btnPlay").addEventListener("click", () => (state.playing ? stopPlay(false) : startPlay()));
   document.getElementById("btnStop").addEventListener("click", () => stopPlay(true));
   document.getElementById("speedSelect").addEventListener("change", (e) => {
-    audioEl.playbackRate = parseFloat(e.target.value) || 1;
+    const speed = parseFloat(e.target.value) || 1;
+    if (state.playing && state.hasAudio) {
+      startStemNodes(state.playSec, speed);
+    }
   });
 
   document.getElementById("btnClearTrack").addEventListener("click", () => {
@@ -723,7 +894,7 @@
       });
       state.chart = res.chart;
       state.songId = res.song_id;
-      await loadAudioTrack(res.audio_name);
+      await syncStemsFromMeta(res.stems || {});
       if (res.atm_info) showAtmInfo(res.atm_info, res.existing_atm);
       refreshHeaderAndCounts();
       const eg = res.chart.difficulties[3].gems.map((t) => t.length).join(", ");
@@ -755,8 +926,8 @@
           refreshHeaderAndCounts();
           setStatus("importStatus", `✓ Cargado ${file.name} (${res.chart.title} - ${res.chart.artist})`, "ok");
         } else if (res.kind === "audio") {
-          await loadAudioTrack(res.audio_name);
-          setStatus("importStatus", `✓ Audio cargado: ${res.audio_name}`, "ok");
+          await syncStemsFromMeta(res.stems || {});
+          setStatus("importStatus", `✓ Stem [${STEM_NAMES[res.slot]}] cargado: ${res.audio_name}`, "ok");
         } else if (res.kind === "atm") {
           showAtmInfo(res.atm_info, file.name);
           setStatus("importStatus", `✓ ATM inspeccionado: ${file.name}`, res.atm_info.ok ? "ok" : "warn");
@@ -780,10 +951,75 @@
   });
   fi.addEventListener("change", () => handleFiles(fi.files));
 
-  document.getElementById("btnLoadAudioOnly").addEventListener("click", () => {
-    document.getElementById("audioOnlyInput").click();
+  // Per-slot 5-stem uploader (click OR drag & drop directly onto each instrument row)
+  async function uploadStemFile(slot, file) {
+    setStatus("importStatus", `Cargando stem ${STEM_NAMES[slot]}: ${file.name}...`);
+    try {
+      const buf = await file.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let bin = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) {
+        bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      }
+      const res = await api("/api/upload-stem", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ slot, filename: file.name, data_b64: btoa(bin) }),
+      });
+      await syncStemsFromMeta(res.stems || {});
+      setStatus("importStatus", `✓ Stem ${STEM_NAMES[slot]} cargado (${file.name}). Ya puedes escucharlo aislado en el Editor.`, "ok");
+    } catch (err) {
+      setStatus("importStatus", `Error cargando stem: ${err.message}`, "err");
+    }
+  }
+
+  const stemFileInput = document.getElementById("stemFileInput");
+  document.querySelectorAll(".stem-pick").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.pendingStemSlot = parseInt(btn.dataset.slot, 10);
+      stemFileInput.value = "";
+      stemFileInput.click();
+    });
   });
-  document.getElementById("audioOnlyInput").addEventListener("change", (e) => handleFiles(e.target.files));
+  stemFileInput.addEventListener("change", () => {
+    if (stemFileInput.files && stemFileInput.files[0]) {
+      uploadStemFile(state.pendingStemSlot, stemFileInput.files[0]);
+    }
+  });
+  document.querySelectorAll(".stem-clear").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const slot = parseInt(btn.dataset.slot, 10);
+      const res = await api("/api/clear-stem", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ slot }),
+      });
+      await syncStemsFromMeta(res.stems || {});
+    });
+  });
+  document.querySelectorAll(".stem-row").forEach((row) => {
+    row.addEventListener("dragover", (e) => { e.preventDefault(); row.classList.add("dragover"); });
+    row.addEventListener("dragleave", () => row.classList.remove("dragover"));
+    row.addEventListener("drop", (e) => {
+      e.preventDefault();
+      row.classList.remove("dragover");
+      const slot = parseInt(row.dataset.slot, 10);
+      if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+        uploadStemFile(slot, e.dataTransfer.files[0]);
+      }
+    });
+  });
+
+  document.getElementById("btnExtractAtm").addEventListener("click", async () => {
+    setStatus("importStatus", "Desencriptando .ATM en 5 stems reproducibles (puede tardar unos segundos)...");
+    try {
+      const res = await api("/api/extract-atm-stems", { method: "POST", body: "{}" });
+      await syncStemsFromMeta(res.stems || {});
+      setStatus("importStatus", "✓ 5 stems extraídos del .ATM y cargados en el Editor (Drums, Bass, Guitar, Vocals, Backing).", "ok");
+    } catch (err) {
+      setStatus("importStatus", `Error extrayendo stems del .ATM: ${err.message}`, "err");
+    }
+  });
 
   document.getElementById("btnCreateNew").addEventListener("click", async () => {
     try {
@@ -914,6 +1150,7 @@
     state.chart = data.chart;
     state.songId = data.song_id;
     refreshHeaderAndCounts();
+    await syncStemsFromMeta(data.stems || {});
     draw();
   }
 

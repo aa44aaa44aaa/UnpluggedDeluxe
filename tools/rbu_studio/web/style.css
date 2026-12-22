@@ -287,3 +287,84 @@ label { display: flex; flex-direction: column; gap: 5px; font-size: 0.82rem; col
   cursor: pointer;
 }
 .chip:hover { background: #1d4ed8; color: #fff; }
+
+/* 5-Stem Uploader & Multi-Stem Mixer */
+.stems-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.stem-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: #111621;
+  border: 1px solid var(--border);
+  transition: border-color 0.15s, background 0.15s;
+}
+.stem-row.dragover { border-color: var(--accent); background: #162238; }
+.stem-tag {
+  font-size: 0.76rem;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 5px;
+  min-width: 92px;
+  text-align: center;
+  color: #fff;
+}
+.stem-tag.t0 { background: #b91c1c; }
+.stem-tag.t1 { background: #a16207; }
+.stem-tag.t2 { background: #15803d; }
+.stem-tag.t3 { background: #1d4ed8; }
+.stem-tag.t4 { background: #6b21a8; }
+.stem-file {
+  flex: 1;
+  font-size: 0.8rem;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.stem-file.loaded { color: #86efac; font-weight: 600; }
+
+.mixer-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  background: #141923;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 6px 12px;
+  margin-bottom: 10px;
+}
+.mixer-channels {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  flex: 1;
+}
+.mix-ch {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  background: #0f141e;
+  border: 1px solid var(--border);
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 0.76rem;
+}
+.mix-ch.empty { opacity: 0.45; }
+.mix-ch.active-track { border-color: var(--accent-hi); }
+.mix-ch input[type="range"] { width: 58px; padding: 0; }
+.mix-mute {
+  background: #242d3e;
+  color: var(--text);
+  border: none;
+  border-radius: 4px;
+  padding: 2px 6px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.mix-mute.muted { background: #991b1b; color: #fecaca; }
+

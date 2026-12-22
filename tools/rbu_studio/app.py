@@ -23,6 +23,7 @@ import re
 import shutil
 import string
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -121,11 +122,16 @@ class StudioState:
         self.chart: RBUChart = RBUChart()
         self.chart.rebuild_derived_structures(min_duration_ms=120000.0)
         self.audio_path: Optional[Path] = None
+        # 5 explicit stem slots: 0=Drums, 1=Bass, 2=Guitar, 3=Vocals, 4=Backing/Fill
+        self.stems: Dict[int, Path] = {}
         self.source_dir: Optional[Path] = None
         self.existing_atm: Optional[Path] = None
         self.existing_preview: Optional[Path] = None
         self.preview_start_ms: int = 30000
         self.song_id: str = "MYCUSTOM"
+
+    def stems_payload(self) -> Dict[str, str]:
+        return {str(k): v.name for k, v in sorted(self.stems.items()) if v and v.is_file()}
 
 
 STATE = StudioState()
@@ -171,13 +177,28 @@ class StudioHandler(BaseHTTPRequestHandler):
                     "difficulties": RBU_DIFFICULTIES,
                     "tracks": list(TRACK_NAMES),
                     "diff_names": list(DIFF_NAMES),
-                    "has_audio": bool(audio_name),
+                    "has_audio": bool(audio_name) or bool(STATE.stems),
                     "audio_name": audio_name,
+                    "stems": STATE.stems_payload(),
                     "song_id": STATE.song_id,
                     "existing_atm": str(STATE.existing_atm) if STATE.existing_atm else "",
                     "atm_info": atm_info,
                     "chart": STATE.chart.to_dict(),
                 })
+            return
+
+        if path.startswith("/api/stem-audio/"):
+            slot_str = path.rsplit("/", 1)[-1]
+            if not slot_str.isdigit() or int(slot_str) not in range(5):
+                self.send_error(HTTPStatus.BAD_REQUEST, "Invalid stem slot")
+                return
+            slot = int(slot_str)
+            with STATE.lock:
+                sp = STATE.stems.get(slot)
+            if not sp or not sp.is_file():
+                self.send_error(HTTPStatus.NOT_FOUND, "Stem not loaded")
+                return
+            self._serve_file_range(sp)
             return
 
         if path == "/api/audio":
@@ -273,7 +294,13 @@ class StudioHandler(BaseHTTPRequestHandler):
                     STATE.existing_preview = None
                     if not body.get("keep_audio"):
                         STATE.audio_path = None
-                self._send_json({"ok": True, "song_id": STATE.song_id, "chart": chart.to_dict()})
+                        STATE.stems = {}
+                self._send_json({
+                    "ok": True,
+                    "song_id": STATE.song_id,
+                    "stems": STATE.stems_payload(),
+                    "chart": chart.to_dict(),
+                })
                 return
 
             if path == "/api/import-path":
@@ -303,6 +330,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                     STATE.chart = chart
                     STATE.source_dir = src_dir
                     STATE.audio_path = browser_audio
+                    STATE.stems = {k: v for k, v in stems.items() if v.suffix.lower() != ".at3"}
                     STATE.existing_atm = atms[0] if atms else None
                     STATE.existing_preview = prevs[0] if prevs else None
                     STATE.song_id = sanitize_song_id(chart.title or src_dir.name)
@@ -313,13 +341,84 @@ class StudioHandler(BaseHTTPRequestHandler):
                 self._send_json({
                     "ok": True,
                     "song_id": STATE.song_id,
-                    "has_audio": browser_audio is not None,
+                    "has_audio": browser_audio is not None or bool(STATE.stems),
                     "audio_name": browser_audio.name if browser_audio else "",
+                    "stems": STATE.stems_payload(),
                     "existing_atm": str(atms[0]) if atms else "",
                     "atm_info": atm_info,
                     "stems_found": [f"{k}:{v.name}" for k, v in sorted(stems.items())],
                     "chart": chart.to_dict(),
                 })
+                return
+
+            if path == "/api/upload-stem":
+                slot = int(body.get("slot", -1))
+                if slot not in range(5):
+                    self._send_json({"ok": False, "error": "Slot must be 0..4"}, 400)
+                    return
+                filename = Path(str(body.get("filename", f"stem_{slot}.wav"))).name
+                raw = base64.b64decode(str(body.get("data_b64", "")))
+                dest = STATE.temp_dir / f"stem{slot}_{filename}"
+                dest.write_bytes(raw)
+                with STATE.lock:
+                    STATE.stems[slot] = dest
+                    if STATE.audio_path is None:
+                        STATE.audio_path = dest
+                    stems_out = STATE.stems_payload()
+                self._send_json({"ok": True, "slot": slot, "filename": filename, "stems": stems_out})
+                return
+
+            if path == "/api/clear-stem":
+                slot = int(body.get("slot", -1))
+                with STATE.lock:
+                    if slot == -1:
+                        STATE.stems.clear()
+                        STATE.audio_path = None
+                    else:
+                        STATE.stems.pop(slot, None)
+                    stems_out = STATE.stems_payload()
+                self._send_json({"ok": True, "stems": stems_out})
+                return
+
+            if path == "/api/extract-atm-stems":
+                tools = detect_audio_tools()
+                if not tools.get("ffmpeg"):
+                    self._send_json({"ok": False, "error": "ffmpeg not found in tools/rbu_studio/bin/"}, 400)
+                    return
+                with STATE.lock:
+                    atm_p = STATE.existing_atm
+                if not atm_p or not atm_p.is_file():
+                    self._send_json({"ok": False, "error": "No .ATM file loaded to extract stems from"}, 400)
+                    return
+                tracks = decode_atm(atm_p)
+                stem_names = ("drums", "bass", "guitar", "vocals", "backing")
+                extracted: Dict[int, Path] = {}
+                for i, raw_at3 in enumerate(tracks[:5]):
+                    at3_tmp = STATE.temp_dir / f"extracted_{stem_names[i]}.at3"
+                    ogg_tmp = STATE.temp_dir / f"extracted_{stem_names[i]}.ogg"
+                    at3_tmp.write_bytes(raw_at3)
+                    # Convert each decoded ATRAC3 track to compact browser-playable OGG/WAV
+                    r = subprocess.run(
+                        [tools["ffmpeg"], "-y", "-i", str(at3_tmp), "-c:a", "libvorbis", "-q:a", "4", str(ogg_tmp)],
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                    )
+                    if r.returncode != 0 or not ogg_tmp.is_file():
+                        wav_tmp = STATE.temp_dir / f"extracted_{stem_names[i]}.wav"
+                        subprocess.run(
+                            [tools["ffmpeg"], "-y", "-i", str(at3_tmp), str(wav_tmp)],
+                            check=True,
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE,
+                        )
+                        extracted[i] = wav_tmp
+                    else:
+                        extracted[i] = ogg_tmp
+                with STATE.lock:
+                    STATE.stems = extracted
+                    STATE.audio_path = extracted.get(4) or extracted.get(0)
+                    stems_out = STATE.stems_payload()
+                self._send_json({"ok": True, "stems": stems_out})
                 return
 
             if path == "/api/upload":
@@ -359,11 +458,24 @@ class StudioHandler(BaseHTTPRequestHandler):
                     return
 
                 if ext in AUDIO_EXTS:
+                    # Auto-detect stem slot from filename (drums/bass/guitar/vocals/backing)
+                    low = dest.stem.lower()
+                    slot = 4
+                    if "drum" in low:
+                        slot = 0
+                    elif "bass" in low or "rhythm" in low:
+                        slot = 1
+                    elif "guitar" in low or "lead" in low:
+                        slot = 2
+                    elif "vocal" in low or "vox" in low:
+                        slot = 3
                     with STATE.lock:
+                        STATE.stems[slot] = dest
                         STATE.audio_path = dest
                         if STATE.source_dir is None:
                             STATE.source_dir = STATE.temp_dir
-                    self._send_json({"ok": True, "kind": "audio", "audio_name": filename})
+                        stems_out = STATE.stems_payload()
+                    self._send_json({"ok": True, "kind": "audio", "slot": slot, "audio_name": filename, "stems": stems_out})
                     return
 
                 self._send_json({"ok": False, "error": f"Unsupported file extension: {ext}"}, 400)
@@ -424,6 +536,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                     ex_prev = STATE.existing_preview
                     src_dir = STATE.source_dir
                     aud_path = STATE.audio_path
+                    exp_stems = dict(STATE.stems)
                     prev_ms = STATE.preview_start_ms
 
                 if build_audio:
@@ -431,7 +544,9 @@ class StudioHandler(BaseHTTPRequestHandler):
                     prev_out = (dest / f"{song_id}_PREVIEW.AT3") if build_preview else None
                     audio_src = src_dir if (src_dir and discover_audio_stems(src_dir)) else aud_path
 
-                    if ex_atm and ex_atm.is_file() and body.get("reuse_existing_atm", True):
+                    # If user explicitly loaded custom stems, prefer encoding those over an old ATM
+                    prefer_new_stems = bool(body.get("prefer_stems", bool(exp_stems)))
+                    if ex_atm and ex_atm.is_file() and body.get("reuse_existing_atm", True) and not prefer_new_stems:
                         info = inspect_atm_codec(ex_atm)
                         if info.get("ok"):
                             shutil.copy2(ex_atm, atm_out)
@@ -445,7 +560,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                             )
                             ex_atm = None
 
-                    if not result["atm"] and audio_src:
+                    if not result["atm"] and (exp_stems or audio_src):
                         try:
                             info = build_atm_and_preview(
                                 audio_source=audio_src,
@@ -453,6 +568,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                                 out_preview=prev_out,
                                 duration_sec=chart.get_duration_ms() / 1000.0 + 3.0,
                                 preview_start_ms=prev_ms,
+                                explicit_stems=exp_stems if exp_stems else None,
                             )
                             result["atm"] = info["atm"]
                             result["preview"] = info["preview"]

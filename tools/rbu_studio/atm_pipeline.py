@@ -424,17 +424,18 @@ def _encode_wav_to_at3(
 
 
 def build_atm_and_preview(
-    audio_source: Path,
-    out_atm: Path,
+    audio_source: Optional[Path] = None,
+    out_atm: Path = Path("out.ATM"),
     out_preview: Optional[Path] = None,
     duration_sec: float = 180.0,
     preview_start_ms: int = 30000,
     extra_tool_dirs: Optional[List[Path]] = None,
+    explicit_stems: Optional[Dict[int, Path]] = None,
 ) -> Dict[str, str]:
     """
     Full automated audio pipeline:
-      source folder or single mp3/ogg/wav -> 5x 44.1kHz mono WAVs -> 5x 66 kbps .AT3 -> .ATM
-      + optional 30-second fade-in/fade-out _PREVIEW.AT3!
+      source folder / single mp3 / explicit 5 stems -> 5x 44.1kHz mono WAVs -> 5x 66 kbps .AT3 -> .ATM
+      + optional full-band mixed 30-second fade-in/fade-out _PREVIEW.AT3!
     """
     tools = detect_audio_tools(extra_tool_dirs)
     if not tools.get("ffmpeg"):
@@ -444,13 +445,17 @@ def build_atm_and_preview(
         )
     if not (tools.get("at3tool") or tools.get("atracdenc")):
         raise RuntimeError(
-            "at3tool.exe (or atracdenc.exe) not found. Place at3tool.exe in tools/rbu_studio/bin/ "
-            "to encode 66 kbps ATRAC3 tracks."
+            "at3tool.exe (or atracdenc.exe) not found. Place at3tool.exe or atracdenc.exe in "
+            "tools/rbu_studio/bin/ to encode 66 kbps ATRAC3 tracks."
         )
 
-    stems = discover_audio_stems(audio_source)
+    stems: Dict[int, Path] = {}
+    if explicit_stems:
+        stems = {int(k): Path(v) for k, v in explicit_stems.items() if v and Path(v).is_file()}
+    if not stems and audio_source:
+        stems = discover_audio_stems(audio_source)
     if not stems:
-        raise FileNotFoundError(f"No audio files found in {audio_source}")
+        raise FileNotFoundError("No audio stems provided or found.")
 
     # Determine actual max audio duration from ffmpeg if possible
     target_dur = max(15.0, duration_sec)
@@ -473,6 +478,7 @@ def build_atm_and_preview(
                     [
                         tools["ffmpeg"], "-y", "-i", str(src),
                         "-ac", "1", "-ar", "44100", "-sample_fmt", "s16",
+                        "-af", f"apad=whole_dur={target_dur:.2f}",
                         "-t", f"{target_dur:.2f}",
                         str(wav_p),
                     ],
@@ -489,23 +495,46 @@ def build_atm_and_preview(
         encode_atm(at3_buffers, out_atm)
 
         # Build 30-second stereo preview with smooth fade-in / fade-out
+        # Mix all provided stems together so the menu preview sounds like the full band!
         if out_preview is not None:
-            preview_src = stems.get(4) or next(iter(stems.values()))
             start_s = max(0.0, preview_start_ms / 1000.0)
             if start_s + 20.0 > target_dur:
                 start_s = max(0.0, target_dur * 0.25)
             prev_wav = tmp / "preview.wav"
-            subprocess.run(
-                [
-                    tools["ffmpeg"], "-y", "-ss", f"{start_s:.2f}", "-i", str(preview_src),
-                    "-t", "30", "-ac", "2", "-ar", "44100", "-sample_fmt", "s16",
-                    "-af", "afade=t=in:st=0:d=1.5,afade=t=out:st=28:d=2",
-                    str(prev_wav),
-                ],
-                check=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-            )
+            stem_list = [stems[k] for k in sorted(stems.keys())]
+
+            def _render_preview(ss: float) -> None:
+                if len(stem_list) == 1:
+                    subprocess.run(
+                        [
+                            tools["ffmpeg"], "-y", "-ss", f"{ss:.2f}", "-i", str(stem_list[0]),
+                            "-t", "30", "-ac", "2", "-ar", "44100", "-sample_fmt", "s16",
+                            "-af", "afade=t=in:st=0:d=1.5,afade=t=out:st=28:d=2",
+                            str(prev_wav),
+                        ],
+                        check=True,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                    )
+                else:
+                    cmd = [tools["ffmpeg"], "-y"]
+                    for sp in stem_list:
+                        cmd.extend(["-ss", f"{ss:.2f}", "-t", "30", "-i", str(sp)])
+                    fc = (
+                        f"amix=inputs={len(stem_list)}:duration=longest:dropout_transition=0:normalize=0,"
+                        f"alimiter=limit=0.95,afade=t=in:st=0:d=1.5,afade=t=out:st=28:d=2"
+                    )
+                    cmd.extend([
+                        "-filter_complex", fc,
+                        "-ac", "2", "-ar", "44100", "-sample_fmt", "s16",
+                        str(prev_wav),
+                    ])
+                    subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+            _render_preview(start_s)
+            # If seek went past a short audio clip, retry cleanly from 0s
+            if not prev_wav.is_file() or prev_wav.stat().st_size < 4096:
+                _render_preview(0.0)
             _encode_wav_to_at3(prev_wav, out_preview, tools, stereo=True)
 
     return {
