@@ -464,6 +464,16 @@ int load_solos(BumpAllocator *allocator, const GameProfile *profile) {
   return 0;
 }
 
+void clear_all_solos(const GameProfile *profile) {
+  if (!profile) {
+    return;
+  }
+  for (int i = 0; i < 4; i++) {
+    g_last_solos[i] = 0;
+    replace_solos(profile, NULL, 0, (uint32_t)i);
+  }
+}
+
 void log_last_chart_stats(void) {
   ud_log("  Chart stats: v%u gems=[%d,%d,%d,%d] bars=[%d,%d,%d,%d] solos=[%d,%d,%d,%d]",
          (unsigned int)load_version,

@@ -13,8 +13,11 @@ void config_set_defaults(UDConfig *cfg) {
   cfg->enable_log = 1;
   cfg->debug_dump = 0;
   cfg->auto_end_song = 1;
+  cfg->disable_solos = 0;
+  cfg->custom_tag_mode = 1;
+  strcpy(cfg->custom_tag, "[CUSTOM]");
   cfg->heap_size_kb = 512;
-  cfg->lazy_heap = 0; // auto: pre-allocate if >=4MB free, otherwise allocate lazily on song load
+  cfg->lazy_heap = 0; // auto: pre-allocate if >=28MB free, otherwise allocate lazily on song load
 }
 
 static int parse_int(const char *s) {
@@ -136,6 +139,16 @@ int config_load(const char *plugin_dir, UDConfig *cfg) {
         cfg->debug_dump = parse_int(val) ? 1 : 0;
       } else if (stricmp_fixed(key, "auto_end_song", 32) == 0) {
         cfg->auto_end_song = parse_int(val) ? 1 : 0;
+      } else if (stricmp_fixed(key, "disable_solos", 32) == 0) {
+        cfg->disable_solos = parse_int(val) ? 1 : 0;
+      } else if (stricmp_fixed(key, "custom_tag_mode", 32) == 0) {
+        int m = parse_int(val);
+        if (m >= 0 && m <= 2) {
+          cfg->custom_tag_mode = m;
+        }
+      } else if (stricmp_fixed(key, "custom_tag", 32) == 0) {
+        strncpy(cfg->custom_tag, val, sizeof(cfg->custom_tag) - 1);
+        cfg->custom_tag[sizeof(cfg->custom_tag) - 1] = '\0';
       } else if (stricmp_fixed(key, "heap_size_kb", 32) == 0) {
         int kb = parse_int(val);
         if (kb >= 128 && kb <= 1024) {

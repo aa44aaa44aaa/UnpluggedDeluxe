@@ -8,6 +8,9 @@
 #include "rbu/song_info.h"
 #include "rbu/game_mem.h"
 #include "rbu/game_profile.h"
+#include "rbu/tempo.h"
+#include "rbu/beat.h"
+#include "rbu/measure.h"
 #include "custom/custom_song.h"
 #include "custom/custom_man.h"
 #include "custom/custom_loader.h"
@@ -25,7 +28,7 @@
 #define MODULE_NAME "UnpluggedDeluxe"
 
 #define MODULE_VERSION_MAJOR 2
-#define MODULE_VERSION_MINOR 1
+#define MODULE_VERSION_MINOR 2
 
 PSP_MODULE_INFO(MODULE_NAME, 0, MODULE_VERSION_MAJOR, MODULE_VERSION_MINOR);
 // CRITICAL: Never let newlib reserve user RAM in a game plugin!
@@ -49,10 +52,182 @@ static GameProfile g_profile __attribute__((aligned(4)));
 static char last_file[MAX_FILE_PATH_LEN] __attribute__((aligned(4)));
 static void *fixed_heap __attribute__((aligned(4))) = NULL;
 static size_t fixed_heap_size = 0;
+static uint8_t **g_safe_dict_table __attribute__((aligned(4))) = NULL;
+static uint32_t g_safe_dict_cap = 0;
+static char g_tagged_titles[MAX_CUSTOMS][64] __attribute__((aligned(4)));
+static char g_tagged_artists[MAX_CUSTOMS][64] __attribute__((aligned(4)));
 static BumpAllocator allocator __attribute__((aligned(4)));
 static CustomManager custom_man __attribute__((aligned(4)));
 
 static int main_init(void);
+
+static void format_custom_badge(char *dst, size_t dst_size, const char *base,
+                                const char *tag, int prepend) {
+  if (!dst || dst_size == 0) return;
+  dst[0] = '\0';
+  if (!base) base = "";
+  if (!tag || tag[0] == '\0') {
+    strncpy(dst, base, dst_size - 1);
+    dst[dst_size - 1] = '\0';
+    return;
+  }
+  if (prepend) {
+    strncpy(dst, tag, dst_size - 1);
+    dst[dst_size - 1] = '\0';
+    if (strlen(dst) + 1 < dst_size) strcat(dst, " ");
+    strncat(dst, base, dst_size - strlen(dst) - 1);
+  } else {
+    strncpy(dst, base, dst_size - 1);
+    dst[dst_size - 1] = '\0';
+    if (strlen(dst) + 1 < dst_size) strcat(dst, " ");
+    strncat(dst, tag, dst_size - strlen(dst) - 1);
+  }
+}
+
+static void probe_duration_struct(const char *label, uint32_t base_addr, uint32_t scan_bytes) {
+  if (!IS_VALID_USER_PTR(base_addr) || base_addr > (PSP_USER_MEM_END - scan_bytes)) {
+    return;
+  }
+  int hits = 0;
+  for (uint32_t off = 0; off < scan_bytes && hits < 20; off += 4) {
+    uint32_t raw = *(volatile uint32_t *)(base_addr + off);
+    // IEEE-754 positive floats in [60000..700000] (ms/ticks) or [60..700] (seconds)
+    int is_ms = (raw >= 0x476A6000U && raw <= 0x492AE800U);
+    int is_sec = (raw >= 0x42700000U && raw <= 0x442F0000U);
+    if (is_ms || is_sec) {
+      union { uint32_t u; float f; } cvt;
+      cvt.u = raw;
+      int iv = (int)cvt.f;
+      ud_log("  [PROBE] %s+0x%03X = %d%s (0x%08X)",
+             label, (unsigned int)off, iv, is_sec ? "s" : "", (unsigned int)raw);
+      hits++;
+    }
+  }
+}
+
+static void probe_song_start_state(const char *file_hint) {
+  static int probe_count = 0;
+  if (!g_config.debug_dump || probe_count >= 6) {
+    return;
+  }
+  probe_count++;
+
+  ud_log("=== PROBE_SONG_START #%d: last_file='%s' ===",
+         probe_count, file_hint ? file_hint : "");
+
+  if (IS_VALID_USER_PTR(g_profile.tempo_map_ptr_addr)) {
+    MultiTempoTempoMap *tm = *(MultiTempoTempoMap **)(g_profile.tempo_map_ptr_addr);
+    if (IS_VALID_USER_PTR(tm) && IS_VALID_USER_PTR(tm->points) && tm->size > 0 && tm->size < 32768) {
+      TempoInfoPoint *last = &tm->points[tm->size - 1];
+      ud_log("  [PROBE] TempoMap size=%u last_ms=%d last_tick=%d endLoopTick=%d endLoopTime=%d",
+             tm->size, (int)last->ms, last->tick, (int)tm->mEndLoopTick, (int)tm->mEndLoopTime);
+    }
+  }
+  if (IS_VALID_USER_PTR(g_profile.beat_map_ptr_addr)) {
+    BeatMap *bm = *(BeatMap **)(g_profile.beat_map_ptr_addr);
+    if (IS_VALID_USER_PTR(bm) && IS_VALID_USER_PTR(bm->beats) && bm->size > 0 && bm->size < 32768) {
+      ud_log("  [PROBE] BeatMap size=%u last_tick=%d",
+             bm->size, bm->beats[bm->size - 1].tick);
+    }
+  }
+  if (IS_VALID_USER_PTR(g_profile.measure_map_ptr_addr)) {
+    MeasureMap *mm = *(MeasureMap **)(g_profile.measure_map_ptr_addr);
+    if (IS_VALID_USER_PTR(mm) && IS_VALID_USER_PTR(mm->time_sigs) && mm->size > 0 && mm->size < 32768) {
+      ud_log("  [PROBE] MeasureMap size=%u last_tick=%d",
+             mm->size, mm->time_sigs[mm->size - 1].tick);
+    }
+  }
+
+  if (IS_VALID_USER_PTR(g_profile.game_obj_ptr_addr)) {
+    uint32_t game_obj = *(volatile uint32_t *)(g_profile.game_obj_ptr_addr);
+    ud_log("  [PROBE] game_obj=0x%08X", (unsigned int)game_obj);
+    probe_duration_struct("game_obj", game_obj, 0x900);
+  }
+  if (IS_VALID_USER_PTR(g_profile.track_root_ptr_addr)) {
+    uint32_t track_root = *(volatile uint32_t *)(g_profile.track_root_ptr_addr);
+    ud_log("  [PROBE] track_root=0x%08X", (unsigned int)track_root);
+    probe_duration_struct("track_root", track_root, 0x400);
+  }
+}
+
+static void probe_force_end_xrefs(void) {
+  if (!g_config.debug_dump || !IS_VALID_USER_PTR(g_profile.force_end_flag_addr)) {
+    return;
+  }
+  uint32_t target = g_profile.force_end_flag_addr;
+  uint16_t lo = (uint16_t)(target & 0xFFFFU);
+  uint16_t hi = (uint16_t)((target >> 16) + ((lo & 0x8000U) ? 1U : 0U));
+  int found = 0;
+
+  ud_log("=== PROBE_XREF force_end=0x%08X (hi=0x%04X lo=0x%04X) ===",
+         (unsigned int)target, (unsigned int)hi, (unsigned int)lo);
+
+  for (uint32_t pc = 0x08804000U; pc < 0x08B30000U && found < 12; pc += 4) {
+    uint32_t ins = *(volatile uint32_t *)pc;
+    // MIPS LUI: opcode 0x0F (0x3C000000), imm16 == hi
+    if ((ins & 0xFFE0FFFFU) == (0x3C000000U | (uint32_t)hi)) {
+      uint32_t rt = (ins >> 16) & 0x1FU;
+      for (uint32_t d = 4; d <= 48; d += 4) {
+        uint32_t ins2 = *(volatile uint32_t *)(pc + d);
+        uint32_t op = (ins2 >> 26) & 0x3FU;
+        uint32_t rs = (ins2 >> 21) & 0x1FU;
+        uint16_t imm = (uint16_t)(ins2 & 0xFFFFU);
+        // LW(0x23), SW(0x2B), LBU(0x24), SB(0x28), ADDIU(0x09)
+        if (rs == rt && imm == lo &&
+            (op == 0x23U || op == 0x2BU || op == 0x24U || op == 0x28U || op == 0x09U)) {
+          ud_log("  [XREF] lui@0x%08X (0x%08X) -> op@0x%08X (0x%08X)",
+                 (unsigned int)pc, (unsigned int)ins,
+                 (unsigned int)(pc + d), (unsigned int)ins2);
+          found++;
+          break;
+        }
+      }
+    }
+  }
+}
+
+static void probe_song_info_diff(int orig_count) {
+  if (!g_config.debug_dump || orig_count < 2 || orig_count > 256) {
+    return;
+  }
+  uint32_t stride = (uint32_t)sizeof(SongInfo);
+  uint32_t base_addr = g_profile.song_info_last_addr - (uint32_t)(orig_count - 1) * stride;
+  if (!IS_VALID_USER_PTR(base_addr)) {
+    return;
+  }
+
+  int idx_aqualung = -1;
+  int idx_abc = -1;
+  int idx_dlc = orig_count - 1;
+
+  for (int i = 0; i < orig_count; i++) {
+    SongInfo *si = (SongInfo *)(base_addr + (uint32_t)i * stride);
+    if (IS_VALID_USER_PTR(si->internal_name_1)) {
+      if (stricmp_fixed(si->internal_name_1, "aqualung", 16) == 0) idx_aqualung = i;
+      if (stricmp_fixed(si->internal_name_1, "abc", 16) == 0) idx_abc = i;
+    }
+  }
+
+  SongInfo *si_disc = (idx_aqualung >= 0)
+                        ? (SongInfo *)(base_addr + (uint32_t)idx_aqualung * stride)
+                        : (SongInfo *)(base_addr);
+  SongInfo *si_dlc = (SongInfo *)(g_profile.song_info_last_addr);
+
+  ud_log("=== PROBE_SONG_INFO base=0x%08X stride=0x%X count=%d (aqualung=%d abc=%d last=%d '%s') ===",
+         (unsigned int)base_addr, (unsigned int)stride, orig_count,
+         idx_aqualung, idx_abc, idx_dlc,
+         IS_VALID_USER_PTR(si_dlc->internal_name_1) ? si_dlc->internal_name_1 : "?");
+
+  const uint32_t *wd = (const uint32_t *)si_disc;
+  const uint32_t *wl = (const uint32_t *)si_dlc;
+  uint32_t nwords = stride / 4U;
+  for (uint32_t w = 0; w < nwords; w++) {
+    if (wd[w] != wl[w]) {
+      ud_log("  [SI_DIFF] +0x%03X: disc=0x%08X dlc=0x%08X",
+             (unsigned int)(w * 4U), (unsigned int)wd[w], (unsigned int)wl[w]);
+    }
+  }
+}
 
 static void *ensure_custom_heap(size_t needed_bytes) {
   size_t max_cfg_bytes = (size_t)g_config.heap_size_kb * 1024U;
@@ -99,6 +274,9 @@ static void *ensure_custom_heap(size_t needed_bytes) {
 
 int inject_custom(int unk, int start_track) {
   (void)unk;
+
+  // Step 1 diagnostic probe runs for BOTH disc songs and custom songs when debug_dump=1
+  probe_song_start_state(last_file);
 
   char custom_name[MAX_CUSTOM_LEN];
   char custom_path[MAX_FILE_PATH_LEN];
@@ -160,7 +338,11 @@ int inject_custom(int unk, int start_track) {
     return start_track;
   }
 
-  load_solos(&allocator, &g_profile);
+  if (g_config.disable_solos) {
+    clear_all_solos(&g_profile);
+  } else {
+    load_solos(&allocator, &g_profile);
+  }
   end_custom_load();
 
   const int initial_track = custom->initial_track;
@@ -200,11 +382,23 @@ static int file_exists_stat(const char *path) {
 static int (*npdrm_sceIoOpenAsync)(const char *filename, int flags, int mode) = NULL;
 static int snoop_open_async(const char *filename, int flags, int mode) {
   static char fallback_preview[MAX_FILE_PATH_LEN];
+  static char last_logged_music[MAX_FILE_PATH_LEN];
+  static int music_open_logs = 0;
   const char *open_path = filename;
 
   if (filename) {
     strncpy(last_file, filename, MAX_FILE_PATH_LEN - 1);
     last_file[MAX_FILE_PATH_LEN - 1] = '\0';
+
+    if (g_config.debug_dump && music_open_logs < 30 &&
+        (strstr(filename, "/MUSIC/") != NULL || strstr(filename, "/music/") != NULL)) {
+      if (strcmp(filename, last_logged_music) != 0) {
+        strncpy(last_logged_music, filename, sizeof(last_logged_music) - 1);
+        last_logged_music[sizeof(last_logged_music) - 1] = '\0';
+        music_open_logs++;
+        ud_log("  [IO_ASYNC #%d] %s", music_open_logs, filename);
+      }
+    }
 
     char custom_name[MAX_CUSTOM_LEN];
     if (extract_custom_name(last_file, custom_name) == 0) {
@@ -347,6 +541,7 @@ static int h_verify_files(uint32_t *param_1, uint32_t *param_2) {
 
     if (g_config.debug_dump) {
       ud_log_hex_words("DICT_AREA", g_profile.dict_addr - 0x10, 48);
+      probe_song_info_diff(orig_count);
     }
   }
 
@@ -386,6 +581,31 @@ static int h_verify_files(uint32_t *param_1, uint32_t *param_2) {
            (unsigned int)active_dict_slot, (unsigned int)table_ptr, s0, s1);
   }
 
+  // Relocate dictionary pointer table to a dedicated safe buffer so appending up to
+  // MAX_CUSTOMS songs never overflows into adjacent game memory.
+  uint8_t **dict_table = *dictionary;
+  if (orig_text_count > 0 && orig_text_count <= 4096) {
+    uint32_t needed_entries = (uint32_t)orig_text_count + custom_count * 2U + 16U;
+    if (!g_safe_dict_table || g_safe_dict_cap < needed_entries) {
+      if (g_safe_dict_table) {
+        psp_free(g_safe_dict_table);
+        g_safe_dict_table = NULL;
+        g_safe_dict_cap = 0;
+      }
+      g_safe_dict_table = (uint8_t **)psp_malloc(needed_entries * sizeof(uint8_t *));
+      if (g_safe_dict_table) {
+        g_safe_dict_cap = needed_entries;
+        ud_log("Allocated safe dictionary table: %u entries @ 0x%08X",
+               (unsigned int)needed_entries, (unsigned int)g_safe_dict_table);
+      }
+    }
+    if (g_safe_dict_table && dict_table != g_safe_dict_table) {
+      memcpy(g_safe_dict_table, dict_table, (size_t)orig_text_count * sizeof(uint8_t *));
+      *dictionary = g_safe_dict_table;
+      dict_table = g_safe_dict_table;
+    }
+  }
+
   SongInfo *song_info = (SongInfo *)(g_profile.song_info_last_addr);
   for (uint32_t i = 0; i < custom_count; i++) {
     // Copy previous DLC song into next SongInfo slot
@@ -396,8 +616,21 @@ static int h_verify_files(uint32_t *param_1, uint32_t *param_2) {
     const uint32_t dict_idx = (uint32_t)orig_text_count + dict_offset;
     CustomSong *custom = &custom_man.customs[i];
 
-    *((uint8_t **)(*dictionary) + dict_idx) = (uint8_t *)custom->display_name;
-    *((uint8_t **)(*dictionary) + dict_idx + 1) = (uint8_t *)custom->artist_name;
+    // Apply optional visual badge ([CUSTOM]) in title or artist
+    const char *tag = (g_config.custom_tag[0] != '\0') ? g_config.custom_tag : NULL;
+    if (g_config.custom_tag_mode == 2 && tag) {
+      format_custom_badge(g_tagged_titles[i], sizeof(g_tagged_titles[i]), custom->display_name, tag, 1);
+      format_custom_badge(g_tagged_artists[i], sizeof(g_tagged_artists[i]), custom->artist_name, NULL, 0);
+    } else if (g_config.custom_tag_mode == 1 && tag) {
+      format_custom_badge(g_tagged_titles[i], sizeof(g_tagged_titles[i]), custom->display_name, NULL, 0);
+      format_custom_badge(g_tagged_artists[i], sizeof(g_tagged_artists[i]), custom->artist_name, tag, 0);
+    } else {
+      format_custom_badge(g_tagged_titles[i], sizeof(g_tagged_titles[i]), custom->display_name, NULL, 0);
+      format_custom_badge(g_tagged_artists[i], sizeof(g_tagged_artists[i]), custom->artist_name, NULL, 0);
+    }
+
+    dict_table[dict_idx] = (uint8_t *)g_tagged_titles[i];
+    dict_table[dict_idx + 1] = (uint8_t *)g_tagged_artists[i];
 
     song_info->id = (int)(0x0000FFFFU | (i << 16));
     song_info->internal_name_1 = custom->name_internal;
@@ -523,6 +756,8 @@ static int main_init(void) {
   sceKernelIcacheInvalidateAll();
   ud_log("Applied all patches successfully for %s (%s)", g_profile.game_id, g_profile.name);
 
+  probe_force_end_xrefs();
+
   init_custom_manager(&custom_man);
   discover_customs(&custom_man);
 
@@ -633,6 +868,11 @@ int module_stop(SceSize args, void *argp) {
     psp_free(fixed_heap);
     fixed_heap = NULL;
     fixed_heap_size = 0;
+  }
+  if (g_safe_dict_table) {
+    psp_free(g_safe_dict_table);
+    g_safe_dict_table = NULL;
+    g_safe_dict_cap = 0;
   }
   return 0;
 }

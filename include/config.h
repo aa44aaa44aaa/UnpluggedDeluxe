@@ -8,8 +8,11 @@ typedef struct {
   int enable_log;
   int debug_dump;
   int auto_end_song;
+  int disable_solos;
+  int custom_tag_mode; // 0 = off, 1 = artist suffix ("Artist [CUSTOM]"), 2 = title prefix ("[CUSTOM] Title")
+  char custom_tag[16];
   int heap_size_kb;
-  int lazy_heap; // 0 = auto (pre-alloc only if >= 4MB free), 1 = always lazy, 2 = force pre-alloc
+  int lazy_heap; // 0 = auto (pre-alloc only if >= 28MB free), 1 = always lazy, 2 = force pre-alloc
   char custom_dir[MAX_FILE_PATH_LEN];
 
   // Optional [offsets] overrides for testing new regions/revisions without recompiling
