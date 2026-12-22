@@ -165,6 +165,23 @@ def validate_atm(atm_path: Path, expected_duration_s: float = 0.0):
                 f"ATM bitrate/length mismatch: ~{kbps:.0f} kbps/track for {expected_duration_s:.0f}s chart "
                 f"(expected ~66 kbps ATRAC3; song may fail to play audio on PSP!)"
             )
+
+    # Exact HC-128 header codec verification (ATRAC3 0x0270 vs incompatible ATRAC3+ 0xFFFE)
+    try:
+        from rbu_studio.atm_pipeline import decode_atm
+        t0 = decode_atm(atm_path, max_bytes_per_track=64)[0]
+        if len(t0) >= 36 and t0[:4] == b"RIFF" and t0[8:16] == b"WAVEfmt ":
+            fmt_tag, chans, srate, brate, _ = struct.unpack_from("<HHIIH", t0, 20)
+            real_kbps = (brate * 8.0) / 1000.0
+            if fmt_tag == 0xFFFE:
+                errors.append(
+                    f"ATM track 0 uses ATRAC3+ (0xFFFE, {real_kbps:.1f} kbps) — Rock Band Unplugged requires ATRAC3 (0x0270, 66 kbps)!"
+                )
+            elif fmt_tag != 0x0270:
+                warnings.append(f"Unexpected ATM audio format tag 0x{fmt_tag:04X} (expected 0x0270 ATRAC3)")
+    except Exception:
+        pass
+
     return errors, warnings
 
 

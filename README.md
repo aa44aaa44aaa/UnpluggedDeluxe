@@ -98,6 +98,23 @@ python tools/check_customs.py <path_to_PSP/GAME/ULUS10418>
 python tools/check_customs.py --install --root <path_to_ULUS10418> --id MYSONG --atm song.ATM --rbu song.rbu
 ```
 
+### RBU Studio (All-in-One Importer, 4-Lane Visual Editor & PSP Packager)
+
+Included in `tools/rbu_studio/` — pure Python (zero `pip install` required!):
+
+```bash
+# Launch the local visual 4-lane web editor (opens http://127.0.0.1:8765):
+python tools/rbu_studio/app.py
+
+# Or convert a Clone Hero / YARG / RhythmVerse folder in 1 command:
+python tools/rbu_studio/app.py --convert <path_to_song_folder> --out <path_to_PSP/GAME/ULUS10418>
+```
+
+- Imports Clone Hero / YARG / RhythmVerse folders (`song.ini` + `.mid` or `.chart`) and existing `.RBU` files.
+- Smart 5-lane → 4-lane PSP reduction, pitched vocal → 4-lane mapping, automatic Easy/Medium/Hard & Overdrive generation.
+- Visual HTML5 Canvas 4-lane highway editor with audio waveform, Web Audio playback, metronome, live tap-to-chart (`A S D F` / `1 2 3 4`), sustains, Overdrive, and Solos.
+- Built-in pure-Python HC-128 `.ATM` encoder/decoder & ATRAC3 (`0x0270` 66 kbps) validator (place `ffmpeg.exe` + `at3tool.exe` in `tools/rbu_studio/bin/` or PATH for 1-click `.ATM` + 30s `_PREVIEW.AT3` encoding).
+
 ### Building from Source
 
 Requires the [pspdev](https://github.com/pspdev/pspdev) toolchain (`psp-gcc`, `psp-fixup-imports`, `psp-prxgen`):
@@ -213,6 +230,23 @@ También puedes validar o instalar customs desde PC antes de desconectar la PSP:
 python tools/check_customs.py <ruta_a_PSP/GAME/ULUS10418>
 python tools/check_customs.py --install --root <ruta_a_ULUS10418> --id MICANCION --atm song.ATM --rbu song.rbu
 ```
+
+### RBU Studio (Importador, Editor Visual 4-Carriles y Empaquetador PSP)
+
+Incluido en `tools/rbu_studio/` — 100% Python estándar (sin `pip install`):
+
+```bash
+# Abrir el editor visual 4-carriles en tu navegador (http://127.0.0.1:8765):
+python tools/rbu_studio/app.py
+
+# O convertir una carpeta de Clone Hero / YARG / RhythmVerse en 1 comando:
+python tools/rbu_studio/app.py --convert <ruta_carpeta_cancion> --out <ruta_a_PSP/GAME/ULUS10418>
+```
+
+- Importa carpetas de Clone Hero / YARG / RhythmVerse (`song.ini` + `.mid` o `.chart`) y archivos `.RBU` existentes.
+- Reducción inteligente de 5 → 4 carriles para PSP, mapeo melódico de voces, y generación automática de Easy/Medium/Hard y Overdrive.
+- Editor visual HTML5 Canvas de 4 carriles con forma de onda, reproducción Web Audio, metrónomo, grabación en vivo al ritmo (`A S D F` / `1 2 3 4`), sustains, Overdrive y Solos.
+- Encriptador/desencriptador `.ATM` HC-128 integrado en Python puro y validador de códec ATRAC3 (`0x0270`, 66 kbps). *(Para generar `.ATM` y `_PREVIEW.AT3` automático desde `.mp3`/`.ogg`/`.wav`, coloca `ffmpeg.exe` y `at3tool.exe` en `tools/rbu_studio/bin/` o en tu `PATH`).*
 
 ### Compilar desde el Código Fuente
 

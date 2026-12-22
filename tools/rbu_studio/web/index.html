@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RBU Studio — Rock Band Unplugged Custom Builder &amp; Editor</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-badge">RBU</span>
+      <div>
+        <h1>RBU Studio</h1>
+        <p class="subtitle">UnpluggedDeluxe v2.4.1-fork &bull; Importer, 4-Lane Editor &amp; PSP Packager</p>
+      </div>
+    </div>
+
+    <div class="song-pill" id="songPill">
+      <strong id="hdrTitle">Untitled Song</strong>
+      <span id="hdrArtist">Unknown Artist</span>
+      <span class="pill-meta" id="hdrStats">0:00 &bull; 0 notas</span>
+    </div>
+
+    <div class="top-actions">
+      <button class="btn btn-secondary" id="btnAutoDiff" title="Genera Easy/Medium/Hard y Overdrive automáticamente desde Expert">Auto E/M/H</button>
+      <button class="btn btn-secondary" id="btnDownloadRbu">Descargar .RBU</button>
+      <button class="btn btn-primary" id="btnGoExport">Exportar a PSP</button>
+    </div>
+  </header>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="import">1. Importar / Nuevo</button>
+    <button class="tab" data-tab="editor">2. Editor 4-Carriles</button>
+    <button class="tab" data-tab="export">3. Metadatos y Exportar</button>
+    <div class="tool-badges" id="toolBadges"></div>
+  </nav>
+
+  <main class="main">
+    <!-- TAB 1: IMPORT / NEW -->
+    <section class="panel active" id="tab-import">
+      <div class="grid-2">
+        <div class="card">
+          <h2>Importar carpeta (Clone Hero / YARG / RhythmVerse / PSP)</h2>
+          <p class="muted">
+            Lee automáticamente <code>song.ini</code>, <code>notes.mid</code> o <code>notes.chart</code> (o un <code>.RBU</code> existente),
+            reduce 5 carriles a 4 carriles jugables para PSP y detecta pistas de audio o <code>.ATM</code>.
+          </p>
+          <div class="row">
+            <input type="text" id="importPathInput" placeholder="Ej: C:\Proyectos\rockband\PSP\GAME\ULUS10418\MUSIC\ZTAKECARE" />
+            <button class="btn btn-primary" id="btnImportPath">Importar</button>
+          </div>
+          <div class="dropzone" id="dropzone">
+            <div class="drop-icon">&#127928;</div>
+            <p><strong>Arrastra archivos aquí</strong> o haz clic para seleccionar</p>
+            <p class="muted">Soporta: <code>.mid</code>, <code>.chart</code>, <code>.rbu</code>, <code>song.ini</code>, <code>.mp3</code>, <code>.ogg</code>, <code>.wav</code>, <code>.ATM</code></p>
+            <input type="file" id="fileInput" multiple hidden />
+          </div>
+          <div class="status-box" id="importStatus"></div>
+        </div>
+
+        <div class="card">
+          <h2>Crear mapa desde cero (con .MP3 / .WAV / .OGG)</h2>
+          <p class="muted">
+            Crea una grilla limpia por BPM y luego usa el Editor 4-Carriles (o graba notas en vivo con las teclas <code>1 2 3 4</code> / <code>A S D F</code> mientras suena la música).
+          </p>
+          <div class="form-grid">
+            <label>Título
+              <input type="text" id="newTitle" value="Mi Custom" maxlength="47" />
+            </label>
+            <label>Artista
+              <input type="text" id="newArtist" value="Artista" maxlength="47" />
+            </label>
+            <label>BPM inicial
+              <input type="number" id="newBpm" value="120" min="40" max="300" step="0.5" />
+            </label>
+            <label>Duración (seg)
+              <input type="number" id="newDur" value="180" min="30" max="900" />
+            </label>
+          </div>
+          <div class="row mt-12">
+            <button class="btn btn-primary" id="btnCreateNew">Crear proyecto nuevo</button>
+            <button class="btn btn-secondary" id="btnLoadAudioOnly">Cargar audio (.mp3/.wav/.ogg)</button>
+            <input type="file" id="audioOnlyInput" accept=".mp3,.ogg,.wav,.flac,.m4a,.opus" hidden />
+          </div>
+
+          <hr class="sep" />
+          <h3>Validar archivo .ATM existente</h3>
+          <p class="muted">
+            Desencripta la cabecera HC-128 del <code>.ATM</code> y verifica si usa <strong>ATRAC3 (0x0270, 66 kbps)</strong> válido para PSP o si está mal codificado (ej. ATRAC3+ 0xFFFE).
+          </p>
+          <div id="atmInspectBox" class="status-box">Arrastra un archivo <code>.ATM</code> a la zona izquierda o importa una carpeta para inspeccionarlo.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: 4-LANE VISUAL EDITOR -->
+    <section class="panel" id="tab-editor">
+      <div class="editor-toolbar">
+        <div class="seg-group" id="trackSelector">
+          <button class="seg active" data-track="0">Drums <span class="cnt" id="cnt-t0">0</span></button>
+          <button class="seg" data-track="1">Bass <span class="cnt" id="cnt-t1">0</span></button>
+          <button class="seg" data-track="2">Guitar <span class="cnt" id="cnt-t2">0</span></button>
+          <button class="seg" data-track="3">Vocals <span class="cnt" id="cnt-t3">0</span></button>
+        </div>
+
+        <div class="seg-group" id="diffSelector">
+          <button class="seg" data-diff="0">Easy</button>
+          <button class="seg" data-diff="1">Med</button>
+          <button class="seg" data-diff="2">Hard</button>
+          <button class="seg active" data-diff="3">Expert</button>
+        </div>
+
+        <div class="seg-group" id="toolSelector">
+          <button class="seg active" data-tool="note" title="Clic izq: agregar/quitar nota. Arrastrar: sustain. Clic der: borrar">Nota</button>
+          <button class="seg" data-tool="od" title="Clic/arrastrar sobre notas para marcar frase Overdrive">Overdrive</button>
+          <button class="seg" data-tool="solo" title="Arrastrar para crear zona de Solo (máx. 4 por pista)">Solo</button>
+        </div>
+
+        <label class="inline-ctrl">Snap
+          <select id="snapSelect">
+            <option value="480">1/4</option>
+            <option value="240">1/8</option>
+            <option value="160">1/12</option>
+            <option value="120" selected>1/16</option>
+            <option value="60">1/32</option>
+          </select>
+        </label>
+
+        <label class="inline-ctrl">Zoom
+          <input type="range" id="zoomSlider" min="40" max="280" value="120" />
+        </label>
+      </div>
+
+      <div class="transport-bar">
+        <button class="btn btn-primary" id="btnPlay">&#9654; Play (Space)</button>
+        <button class="btn btn-secondary" id="btnStop">&#9632; Inicio</button>
+        <span class="timecode" id="timecode">00:00.00 / 00:00.00</span>
+
+        <label class="inline-ctrl">Vel.
+          <select id="speedSelect">
+            <option value="0.5">0.5x</option>
+            <option value="0.75">0.75x</option>
+            <option value="1" selected>1.0x</option>
+          </select>
+        </label>
+
+        <label class="inline-ctrl check">
+          <input type="checkbox" id="chkMetro" /> Metrónomo
+        </label>
+        <label class="inline-ctrl check">
+          <input type="checkbox" id="chkLiveRec" /> Grabar en vivo (<code>A S D F</code>)
+        </label>
+
+        <span class="audio-tag" id="audioBadge">Sin audio (usando reloj interno)</span>
+        <button class="btn btn-danger btn-sm" id="btnClearTrack" title="Borrar todas las notas de la pista y dificultad actual">Limpiar pista</button>
+      </div>
+
+      <div class="canvas-wrap" id="canvasWrap">
+        <canvas id="highwayCanvas" width="1200" height="440"></canvas>
+      </div>
+
+      <div class="scrollbar-wrap">
+        <input type="range" id="timelineScroll" min="0" max="1000" value="0" />
+      </div>
+
+      <div class="editor-help">
+        <span><strong>Carriles PSP:</strong> <b class="l1">&larr; Rojo (1)</b> &bull; <b class="l2">&uarr; Amarillo (2)</b> &bull; <b class="l3">&triangle; Verde (4)</b> &bull; <b class="l4">&#9675; Azul (8)</b></span>
+        <span><strong>Edición:</strong> Clic izq = colocar/borrar &bull; Arrastrar = sustain &bull; Clic der = borrar &bull; Rueda = desplazarse &bull; Ctrl+Rueda = zoom</span>
+      </div>
+    </section>
+
+    <!-- TAB 3: METADATA & EXPORT -->
+    <section class="panel" id="tab-export">
+      <div class="grid-2">
+        <div class="card">
+          <h2>Metadatos de la Canción (.RBU)</h2>
+          <div class="form-grid">
+            <label>Título (máx. 47)
+              <input type="text" id="metaTitle" maxlength="47" />
+            </label>
+            <label>Artista (máx. 47)
+              <input type="text" id="metaArtist" maxlength="47" />
+            </label>
+            <label>ID de carpeta (CUSTOMS/&lt;ID&gt;)
+              <input type="text" id="metaSongId" maxlength="32" />
+            </label>
+            <label>Pista inicial
+              <select id="metaInitTrack">
+                <option value="0">0 — Drums</option>
+                <option value="1">1 — Bass</option>
+                <option value="2">2 — Guitar</option>
+                <option value="3">3 — Vocals</option>
+              </select>
+            </label>
+            <label>Categoría de dificultad
+              <select id="metaDiff"></select>
+            </label>
+            <label>Género
+              <select id="metaGenre"></select>
+            </label>
+            <label>Década / Era
+              <select id="metaEra"></select>
+            </label>
+          </div>
+
+          <h3 class="mt-12">Dificultad por instrumento (0–5 puntos)</h3>
+          <div class="tier-grid">
+            <label>Drums <input type="number" id="tier0" min="0" max="5" value="2" /></label>
+            <label>Guitar <input type="number" id="tier1" min="0" max="5" value="2" /></label>
+            <label>Bass <input type="number" id="tier2" min="0" max="5" value="2" /></label>
+            <label>Vocals <input type="number" id="tier3" min="0" max="5" value="2" /></label>
+            <label>Band <input type="number" id="tier4" min="0" max="5" value="2" /></label>
+          </div>
+          <button class="btn btn-secondary mt-12" id="btnSaveMeta">Aplicar metadatos</button>
+        </div>
+
+        <div class="card">
+          <h2>Exportar a PSP (<code>CUSTOMS/&lt;ID&gt;/</code>)</h2>
+          <p class="muted">
+            Compatible directo con <strong>UnpluggedDeluxe v2.4.1-fork</strong>: solo genera <code>.RBU</code> + <code>.ATM</code> (y opcional <code>_PREVIEW.AT3</code>), sin copiar <code>.EDAT</code> ni plantillas DLC.
+          </p>
+          <label>Carpeta destino <code>CUSTOMS/</code>
+            <input type="text" id="exportOutDir" placeholder="Ej: E:\PSP\GAME\ULUS10418\CUSTOMS" />
+          </label>
+          <div class="psp-chips" id="pspChips"></div>
+
+          <div class="checks-col mt-12">
+            <label class="check"><input type="checkbox" id="chkBuildAudio" checked /> Generar / copiar <code>.ATM</code> (66 kbps ATRAC3)</label>
+            <label class="check"><input type="checkbox" id="chkBuildPreview" checked /> Generar <code>_PREVIEW.AT3</code> (30s con fade-in/out)</label>
+          </div>
+
+          <div class="row mt-12">
+            <button class="btn btn-primary" id="btnExportPsp">Exportar carpeta lista para PSP</button>
+            <button class="btn btn-secondary" id="btnDownloadRbu2">Solo descargar .RBU</button>
+          </div>
+
+          <div class="status-box mt-12" id="exportStatus"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <audio id="audioEl" preload="auto"></audio>
+  <script src="/editor.js"></script>
+</body>
+</html>
