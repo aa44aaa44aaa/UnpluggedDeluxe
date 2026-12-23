@@ -5,12 +5,17 @@
 #include <pspthreadman.h>
 #include <pspiofilemgr.h>
 #include <psputilsforkernel.h>
+#include <pspctrl.h>
 
-PSP_MODULE_INFO("UDBootstrap", PSP_MODULE_KERNEL, 2, 4);
+PSP_MODULE_INFO("UDBootstrap", PSP_MODULE_KERNEL, 2, 5);
 PSP_NO_CREATE_MAIN_THREAD();
 
 static char g_plugin_dir[256];
 static char g_log_path[256];
+static volatile int g_boot_running = 1;
+static SceUID g_boot_thid = -1;
+static SceUID g_ipc_uid = -1;
+static volatile unsigned int *g_ipc = NULL;
 
 static int k_strlen(const char *s) {
   int n = 0;
@@ -109,9 +114,19 @@ static int load_and_start_user_prx(const char *prx_path, const char *arg_dir) {
     return modid;
   }
 
+  // Pass plugin_dir plus optional "|0xXXXXXXXX" user-RAM IPC pointer for hardware NOTE button
+  char start_arg[300];
+  k_strcpy(start_arg, arg_dir, sizeof(start_arg));
+  if (g_ipc != NULL) {
+    char hex_ptr[16];
+    k_hex32((unsigned int)g_ipc, hex_ptr);
+    k_strcat(start_arg, "|", sizeof(start_arg));
+    k_strcat(start_arg, hex_ptr, sizeof(start_arg));
+  }
+
   int status = 0;
-  SceSize arg_len = (SceSize)(k_strlen(arg_dir) + 1);
-  int ret = sceKernelStartModule(modid, arg_len, (void *)arg_dir, &status, NULL);
+  SceSize arg_len = (SceSize)(k_strlen(start_arg) + 1);
+  int ret = sceKernelStartModule(modid, arg_len, (void *)start_arg, &status, NULL);
   if (ret < 0) {
     k_log_hex("  Start failed err=", (unsigned int)ret);
     sceKernelUnloadModule(modid);
@@ -127,7 +142,7 @@ static int bootstrap_thread(SceSize args, void *argp) {
   (void)argp;
 
   k_log_reset();
-  k_log_str("=== UDBootstrap v2.4.4-fork ===\n");
+  k_log_str("=== UDBootstrap v2.5.0-fork ===\n");
   k_log_pair("Plugin dir: ", g_plugin_dir);
 
   // Wait politely (10ms interval, up to 15s) for Rock Band Unplugged main module.
@@ -149,6 +164,18 @@ static int bootstrap_thread(SceSize args, void *argp) {
   k_log_str("Found \"rockband\" module. Waiting for game/NoDRM init settle...\n");
   // Give EBOOT relocation and nploader_mod / ARK NoDRM hooks 50ms to finish cleanly
   sceKernelDelayThread(50000);
+
+  // Allocate a tiny 64-byte user-RAM IPC mailbox so kernel mode can forward hardware
+  // PSP_CTRL_NOTE (music note button) presses to the user PRX cleanly.
+  g_ipc_uid = sceKernelAllocPartitionMemory(PSP_MEMORY_PARTITION_USER, "UD_IPC", PSP_SMEM_High, 64, NULL);
+  if (g_ipc_uid >= 0) {
+    g_ipc = (volatile unsigned int *)sceKernelGetBlockHeadAddr(g_ipc_uid);
+    if (g_ipc) {
+      g_ipc[0] = 0x55444950U; // "UDIP" magic
+      g_ipc[1] = 0U;          // NOTE button press counter
+      sceKernelDcacheWritebackRange((const void *)g_ipc, 64);
+    }
+  }
 
   // Try loading UnpluggedDeluxe.prx from our own directory first
   char prx_path[256];
@@ -179,6 +206,25 @@ static int bootstrap_thread(SceSize args, void *argp) {
 
   if (res < 0) {
     k_log_hex("ERROR: Could not load UnpluggedDeluxe.prx, last err=", (unsigned int)res);
+    return sceKernelExitDeleteThread(0);
+  }
+
+  // Lightweight kernel watcher for the Music Note (♪) hardware button (PSP_CTRL_NOTE)
+  if (g_ipc != NULL) {
+    int prev_note = 0;
+    SceCtrlData pad;
+    while (g_boot_running) {
+      sceKernelDelayThread(50000);
+      if (!g_boot_running) break;
+      if (sceCtrlPeekBufferPositive(&pad, 1) > 0) {
+        int cur_note = (pad.Buttons & PSP_CTRL_NOTE) ? 1 : 0;
+        if (cur_note && !prev_note) {
+          g_ipc[1] = g_ipc[1] + 1U;
+          sceKernelDcacheWritebackRange((const void *)g_ipc, 64);
+        }
+        prev_note = cur_note;
+      }
+    }
   }
 
   return sceKernelExitDeleteThread(0);
@@ -211,9 +257,9 @@ int module_start(SceSize args, void *argp) {
   k_strcpy(g_log_path, g_plugin_dir, sizeof(g_log_path));
   k_strcat(g_log_path, "UDBootstrap.log", sizeof(g_log_path));
 
-  SceUID thid = sceKernelCreateThread("ud_bootstrap", bootstrap_thread, 0x20, 0x1000, 0, NULL);
-  if (thid >= 0) {
-    sceKernelStartThread(thid, 0, NULL);
+  g_boot_thid = sceKernelCreateThread("ud_bootstrap", bootstrap_thread, 0x30, 0x1000, 0, NULL);
+  if (g_boot_thid >= 0) {
+    sceKernelStartThread(g_boot_thid, 0, NULL);
   }
 
   return 0;
@@ -222,5 +268,15 @@ int module_start(SceSize args, void *argp) {
 int module_stop(SceSize args, void *argp) {
   (void)args;
   (void)argp;
+  g_boot_running = 0;
+  if (g_boot_thid >= 0) {
+    sceKernelWaitThreadEnd(g_boot_thid, NULL);
+    g_boot_thid = -1;
+  }
+  if (g_ipc_uid >= 0) {
+    sceKernelFreePartitionMemory(g_ipc_uid);
+    g_ipc_uid = -1;
+    g_ipc = NULL;
+  }
   return 0;
 }

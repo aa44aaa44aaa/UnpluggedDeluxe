@@ -149,6 +149,7 @@ def build_bootstrap_prx(pspdev: Path) -> Path:
         "-lpspmodinfo",
         "-lpspsdk",
         "-lpspkernel",
+        "-lpspctrl_driver",
     ]
 
     run([psp_gcc, *cflags, *objs, *ldflags, *libs, "-o", str(elf_path)])

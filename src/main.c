@@ -1,6 +1,7 @@
 #include <pspsdk.h>
 #include <pspuser.h>
 #include <pspctrl.h>
+#include <pspdisplay.h>
 #include <stdio.h>
 #include <ctype.h>
 #include <string.h>
@@ -28,7 +29,7 @@
 #define MODULE_NAME "UnpluggedDeluxe"
 
 #define MODULE_VERSION_MAJOR 2
-#define MODULE_VERSION_MINOR 4
+#define MODULE_VERSION_MINOR 5
 
 PSP_MODULE_INFO(MODULE_NAME, 0, MODULE_VERSION_MAJOR, MODULE_VERSION_MINOR);
 // CRITICAL: Never let newlib reserve user RAM in a game plugin!
@@ -40,9 +41,12 @@ extern void sceKernelDcacheWritebackInvalidateAll(void);
 extern void sceKernelIcacheInvalidateAll(void);
 extern void h_game_init(void);
 
+#define UD_CUSTOM_FLAG_BIT 0x00100000U
+
 static int bPPSSPP = 0;
 static volatile int g_running = 1;
 static SceUID g_end_song_thid = -1;
+static volatile uint32_t *g_boot_ipc = NULL;
 
 static char g_plugin_dir[MAX_FILE_PATH_LEN] __attribute__((aligned(4)));
 static char g_game_id[16] __attribute__((aligned(4)));
@@ -1158,7 +1162,7 @@ static int inject_custom_songs_into_tables(const char *trigger) {
     uint8_t *raw = (uint8_t *)song_info;
     uint32_t old_f = *(uint32_t *)(raw + 0x020);
     if ((old_f & 0x0080U) == 0U) {
-      *(uint32_t *)(raw + 0x020) = 0x000001CCU;
+      *(uint32_t *)(raw + 0x020) = 0x000001CCU | UD_CUSTOM_FLAG_BIT;
       *(uint32_t *)(raw + 0x044) = 0xFFFFFFFFU;
       *(uint32_t *)(raw + 0x048) = 0xFFFFFFFFU;
       *(uint32_t *)(raw + 0x04C) = 0xFFFFFFFFU;
@@ -1166,7 +1170,7 @@ static int inject_custom_songs_into_tables(const char *trigger) {
       *(uint32_t *)(raw + 0x108) = 0U;
       *(uint32_t *)(raw + 0x10C) = 0x00789908U;
     } else {
-      *(uint32_t *)(raw + 0x020) = old_f | 0x0040U;
+      *(uint32_t *)(raw + 0x020) = old_f | 0x0040U | UD_CUSTOM_FLAG_BIT;
     }
 
     const uint32_t dict_offset = 2 * i;
@@ -1216,10 +1220,476 @@ static int inject_custom_songs_into_tables(const char *trigger) {
   return 1;
 }
 
+static int (*orig_set_icon_text)(uint32_t a0, const uint8_t *a1, uint32_t a2, uint32_t a3) = NULL;
+static const uint8_t g_custom_icon_utf8[4]  __attribute__((aligned(4))) = { 0xD1U, 0x8BU, 0x00U, 0x00U };
+static const uint8_t g_custom_icon_utf16[4] __attribute__((aligned(4))) = { 0x4BU, 0x04U, 0x00U, 0x00U };
+static int g_last_row_was_custom = 0;
+
+// 20x20 Rock Band-style circular badge with neon-cyan ring & white-hot lightning bolt
+static const char g_custom_icon_art[20][21] = {
+  ".......KKKKKK.......",
+  ".....KKDCNNCDKK.....",
+  "...KKDNNKKKKNNDKK...",
+  "..KCNNDKKNNKKDNNCK..",
+  "..KNDDKKNIWKKKDDNK..",
+  ".KCNDKKNIWWKKKKDNCK.",
+  ".KNDKKNIWWKKKKKKDNK.",
+  ".KNKKNIWWKKKKKKKKNK.",
+  "KCNKKNIWWWWWWKKKKNCK",
+  "KNKKKNWWWWWWWNKKKKNK",
+  "KNKKKKKKNIWWWNKKKKNK",
+  "KCNKKKKKNIWWKKKKKNCK",
+  ".KNKKKKNIWWKKKKKKNK.",
+  ".KNDKKNIWWKKKKKKDNK.",
+  ".KCNDKNIWKKKKKKDNCK.",
+  "..KNDDKNWKKKKKDDNK..",
+  "..KCNNDKKKKKKDNNCK..",
+  "...KKDNNKKKKNNDKK...",
+  ".....KKDCNNCDKK.....",
+  ".......KKKKKK......."
+};
+
+static uint8_t custom_icon_char_to_idx(char c) {
+  switch (c) {
+    case 'K': return 71U;  // Pure black (existing CLUT)
+    case 'D': return 55U;  // Deep teal/cyan (unused CLUT slot)
+    case 'C': return 57U;  // Rich cyan (unused CLUT slot)
+    case 'N': return 188U; // Bright neon cyan (unused CLUT slot)
+    case 'I': return 197U; // Ice-white cyan highlight (unused CLUT slot)
+    case 'W': return 255U; // Pure white (existing CLUT)
+    default:  return 0U;   // Transparent
+  }
+}
+
+static void paint_lightning_cell(volatile uint8_t *pix, uint32_t cell_x, uint32_t cell_y) {
+  for (uint32_t y = 0; y < 20U; y++) {
+    uint32_t py = cell_y + y;
+    uint32_t by = py >> 3;
+    uint32_t iy = py & 7U;
+    for (uint32_t x = 0; x < 20U; x++) {
+      uint32_t px = cell_x + x;
+      uint32_t bx = px >> 4;
+      uint32_t ix = px & 15U;
+      uint32_t swiz_off = ((by * 8U + bx) * 128U) + (iy * 16U) + ix;
+      pix[swiz_off] = custom_icon_char_to_idx(g_custom_icon_art[y][x]);
+    }
+  }
+}
+
+static int patch_icons_sm_at(uint32_t tex_hdr) {
+  if (!IS_VALID_USER_PTR(tex_hdr) || !IS_VALID_USER_PTR(tex_hdr - 0x280U)) {
+    return 0;
+  }
+  if (*(volatile uint32_t *)(tex_hdr + 0x00U) != 0x7F202003U ||
+      *(volatile uint32_t *)(tex_hdr + 0x04U) != 0x7F800080U) {
+    return 0;
+  }
+  if (memcmp((const void *)(tex_hdr + 0x2DU), "IconsSM-0", 10) != 0) {
+    return 0;
+  }
+
+  uint32_t pix_addr  = *(volatile uint32_t *)(tex_hdr + 0x08U);
+  uint32_t clut_addr = *(volatile uint32_t *)(tex_hdr + 0x0CU);
+  uint32_t font_hdr  = tex_hdr - 0x280U;
+  if (!IS_VALID_USER_PTR(pix_addr) || !IS_VALID_USER_PTR(clut_addr)) {
+    return 0;
+  }
+  if (*(volatile uint32_t *)(font_hdr + 0x00U) != 0x01080801U) {
+    return 0;
+  }
+
+  uint32_t glyph_cnt = *(volatile uint32_t *)(font_hdr + 0x08U);
+  if (glyph_cnt == 29U && *(volatile uint16_t *)(font_hdr + 0x22U) == 28U) {
+    return 1; // Already patched!
+  }
+  if (glyph_cnt != 28U) {
+    return 0;
+  }
+
+  // 1. Write 4 neon-cyan RGBA8888 colors into unused CLUT slots [55, 57, 188, 197]
+  volatile uint32_t *clut = (volatile uint32_t *)clut_addr;
+  clut[55]  = 0xFF825F00U; // (  0,  95, 130, 255) deep teal/cyan
+  clut[57]  = 0xFFEBC300U; // (  0, 195, 235, 255) rich cyan
+  clut[188] = 0xFFFFF528U; // ( 40, 245, 255, 255) bright neon cyan
+  clut[197] = 0xFFFFFFB9U; // (185, 255, 255, 255) ice-white cyan
+
+  // 2. Paint 20x20 lightning badge into empty cell (43, 87) for glyph U+044B.
+  //    In pure 0-DLC mode (zero official DLCs installed), also replace cell (1, 87)
+  //    (U+0448) directly so every custom song displays the neon lightning icon everywhere!
+  volatile uint8_t *pix = (volatile uint8_t *)pix_addr;
+  paint_lightning_cell(pix, 43U, 87U);
+  if (g_using_disc_template) {
+    paint_lightning_cell(pix, 1U, 87U);
+  }
+
+  // 3. Register glyph #28 (U+044B) in IconsSM font table & 64-bucket hash table (0x044B & 0x3F = 0x0B -> +0x22)
+  volatile uint32_t *g28 = (volatile uint32_t *)(font_hdr + 0x250U);
+  g28[0] = 0x002B044BU; // char=0x044B, x=43 (0x2B)
+  g28[1] = 0x00000057U; // y=87 (0x57)
+  g28[2] = 0x01011616U; // adv_x=22, adv_y=22, off_x=1, off_y=1
+  g28[3] = 0x00001414U; // w=20, h=20
+  *(volatile uint16_t *)(font_hdr + 0x22U) = 28U;
+  *(volatile uint32_t *)(font_hdr + 0x08U) = 29U;
+
+  sceKernelDcacheWritebackInvalidateAll();
+  ud_log("Patched custom lightning icon into IconsSM @ 0x%08X (mode=%s)",
+         (unsigned int)tex_hdr, g_using_disc_template ? "0-DLC direct+U+044B" : "mixed U+044B");
+  return 1;
+}
+
+static int ensure_custom_icon_atlas_patched(void) {
+  int patched = 0;
+  // Fast path: standard Quickplay IconsSM-0 address
+  if (patch_icons_sm_at(0x098FFB60U)) {
+    patched = 1;
+    // Also check if already patched so we don't scan every frame
+    if (*(volatile uint32_t *)(0x098FFB60U - 0x280U + 0x08U) == 29U) {
+      return 1;
+    }
+  }
+  // Scan UI heap for all loaded copies of IconsSM-0 (Quickplay, Setlist, Tour)
+  for (uint32_t a = 0x08F00000U; a < 0x0B800000U; a += 16U) {
+    if (*(volatile uint32_t *)a == 0x7F202003U &&
+        *(volatile uint32_t *)(a + 4U) == 0x7F800080U &&
+        patch_icons_sm_at(a)) {
+      patched = 1;
+    }
+  }
+  return patched;
+}
+
+static int h_set_widget_text(uint32_t a0, const uint8_t *a1, uint32_t a2, uint32_t a3) {
+  static int glyph_logs = 0;
+  const uint8_t *use_str = a1;
+
+  if (IS_VALID_USER_PTR(a1)) {
+    uintptr_t p = (uintptr_t)a1;
+    uintptr_t t_start = (uintptr_t)g_tagged_titles;
+    uintptr_t t_end   = (uintptr_t)(g_tagged_titles + MAX_CUSTOMS);
+    uintptr_t a_start = (uintptr_t)g_tagged_artists;
+    uintptr_t a_end   = (uintptr_t)(g_tagged_artists + MAX_CUSTOMS);
+
+    if (p >= t_start && p < t_end) {
+      g_last_row_was_custom = 1;
+    } else if (a1[0] == 0xD1U && a1[1] == 0x88U && a1[2] == 0x00U) {
+      int atlas_ok = ensure_custom_icon_atlas_patched();
+      if (glyph_logs < 4) {
+        glyph_logs++;
+        ud_log("[ICON_GLYPH #%d] ra=0x%08X dst=0x%08X custom=%d atlas=%d",
+               glyph_logs, (unsigned int)__builtin_return_address(0),
+               (unsigned int)a0,
+               (g_using_disc_template || g_last_row_was_custom) ? 1 : 0, atlas_ok);
+      }
+      if (atlas_ok && (g_using_disc_template || g_last_row_was_custom)) {
+        use_str = g_custom_icon_utf8;
+      }
+      g_last_row_was_custom = 0;
+    } else if (a1[0] == 0x48U && a1[1] == 0x04U && a1[2] == 0x00U) {
+      int atlas_ok = ensure_custom_icon_atlas_patched();
+      if (atlas_ok && (g_using_disc_template || g_last_row_was_custom)) {
+        use_str = g_custom_icon_utf16;
+      }
+      g_last_row_was_custom = 0;
+    } else if (!(p >= a_start && p < a_end) && a1[0] >= 0x21U && a1[0] < 0x80U) {
+      g_last_row_was_custom = 0;
+    }
+  }
+
+  return orig_set_icon_text(a0, use_str, a2, a3);
+}
+
 static int (*verify_files)(uint32_t *param_1, uint32_t *param_2) = NULL;
 static int h_verify_files(uint32_t *param_1, uint32_t *param_2) {
   inject_custom_songs_into_tables("h_verify_files");
   return verify_files(param_1, param_2);
+}
+
+static uint8_t g_shot_row[480 * 3] __attribute__((aligned(4)));
+
+// Compact 5x7 uppercase bitmap font (row bits b4..b0) for on-screen screenshot toast
+static const uint8_t *toast_glyph_5x7(char c) {
+  static const uint8_t g_space[7] = {0x00,0x00,0x00,0x00,0x00,0x00,0x00};
+  static const uint8_t g_colon[7] = {0x00,0x04,0x04,0x00,0x04,0x04,0x00};
+  static const uint8_t g_dot[7]   = {0x00,0x00,0x00,0x00,0x00,0x0C,0x0C};
+  static const uint8_t g_under[7] = {0x00,0x00,0x00,0x00,0x00,0x00,0x1F};
+  static const uint8_t g_excl[7]  = {0x04,0x04,0x04,0x04,0x04,0x00,0x04};
+  static const uint8_t g_digits[10][7] = {
+    {0x0E,0x11,0x13,0x15,0x19,0x11,0x0E}, // 0
+    {0x04,0x0C,0x04,0x04,0x04,0x04,0x0E}, // 1
+    {0x0E,0x11,0x01,0x02,0x04,0x08,0x1F}, // 2
+    {0x1F,0x02,0x04,0x02,0x01,0x11,0x0E}, // 3
+    {0x02,0x06,0x0A,0x12,0x1F,0x02,0x02}, // 4
+    {0x1F,0x10,0x1E,0x01,0x01,0x11,0x0E}, // 5
+    {0x06,0x08,0x10,0x1E,0x11,0x11,0x0E}, // 6
+    {0x1F,0x01,0x02,0x04,0x08,0x08,0x08}, // 7
+    {0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E}, // 8
+    {0x0E,0x11,0x11,0x0F,0x01,0x02,0x0C}, // 9
+  };
+  static const uint8_t g_alpha[26][7] = {
+    {0x0E,0x11,0x11,0x1F,0x11,0x11,0x11}, // A
+    {0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E}, // B
+    {0x0E,0x11,0x10,0x10,0x10,0x11,0x0E}, // C
+    {0x1C,0x12,0x11,0x11,0x11,0x12,0x1C}, // D
+    {0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F}, // E
+    {0x1F,0x10,0x10,0x1E,0x10,0x10,0x10}, // F
+    {0x0E,0x11,0x10,0x17,0x11,0x11,0x0F}, // G
+    {0x11,0x11,0x11,0x1F,0x11,0x11,0x11}, // H
+    {0x0E,0x04,0x04,0x04,0x04,0x04,0x0E}, // I
+    {0x07,0x02,0x02,0x02,0x02,0x12,0x0C}, // J
+    {0x11,0x12,0x14,0x18,0x14,0x12,0x11}, // K
+    {0x10,0x10,0x10,0x10,0x10,0x10,0x1F}, // L
+    {0x11,0x1B,0x15,0x15,0x11,0x11,0x11}, // M
+    {0x11,0x19,0x15,0x13,0x11,0x11,0x11}, // N
+    {0x0E,0x11,0x11,0x11,0x11,0x11,0x0E}, // O
+    {0x1E,0x11,0x11,0x1E,0x10,0x10,0x10}, // P
+    {0x0E,0x11,0x11,0x11,0x15,0x12,0x0D}, // Q
+    {0x1E,0x11,0x11,0x1E,0x14,0x12,0x11}, // R
+    {0x0F,0x10,0x10,0x0E,0x01,0x01,0x1E}, // S
+    {0x1F,0x04,0x04,0x04,0x04,0x04,0x04}, // T
+    {0x11,0x11,0x11,0x11,0x11,0x11,0x0E}, // U
+    {0x11,0x11,0x11,0x11,0x11,0x0A,0x04}, // V
+    {0x11,0x11,0x11,0x15,0x15,0x1B,0x11}, // W
+    {0x11,0x11,0x0A,0x04,0x0A,0x11,0x11}, // X
+    {0x11,0x11,0x0A,0x04,0x04,0x04,0x04}, // Y
+    {0x1F,0x01,0x02,0x04,0x08,0x10,0x1F}, // Z
+  };
+  if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+  if (c >= '0' && c <= '9') return g_digits[c - '0'];
+  if (c >= 'A' && c <= 'Z') return g_alpha[c - 'A'];
+  if (c == ':') return g_colon;
+  if (c == '.') return g_dot;
+  if (c == '_') return g_under;
+  if (c == '!') return g_excl;
+  return g_space;
+}
+
+static inline void vram_put_pixel(uintptr_t base, int stride, int pfmt, int x, int y,
+                                  uint8_t r, uint8_t g, uint8_t b) {
+  if (x < 0 || x >= 480 || y < 0 || y >= 272) return;
+  if (pfmt == PSP_DISPLAY_PIXEL_FORMAT_8888) {
+    ((volatile uint32_t *)base)[y * stride + x] =
+      0xFF000000U | ((uint32_t)b << 16) | ((uint32_t)g << 8) | (uint32_t)r;
+  } else {
+    uint16_t val;
+    if (pfmt == PSP_DISPLAY_PIXEL_FORMAT_565) {
+      val = (uint16_t)(((b >> 3) << 11) | ((g >> 2) << 5) | (r >> 3));
+    } else if (pfmt == PSP_DISPLAY_PIXEL_FORMAT_5551) {
+      val = (uint16_t)(0x8000U | ((b >> 3) << 10) | ((g >> 3) << 5) | (r >> 3));
+    } else {
+      val = (uint16_t)(0xF000U | ((b >> 4) << 8) | ((g >> 4) << 4) | (r >> 4));
+    }
+    ((volatile uint16_t *)base)[y * stride + x] = val;
+  }
+}
+
+static void show_toast_overlay(const char *msg, int frames) {
+  int len = (int)strlen(msg);
+  if (len <= 0 || len > 48) return;
+  int text_w = len * 6 - 1;
+  int box_w = text_w + 16;
+  int box_h = 17;
+  int bx = (480 - box_w) / 2;
+  int by = 6;
+
+  for (int f = 0; f < frames && g_running; f++) {
+    sceDisplayWaitVblankStart();
+    void *vram = NULL;
+    int buf_w = 0, pfmt = 0;
+    if (sceDisplayGetFrameBuf(&vram, &buf_w, &pfmt, PSP_DISPLAY_SETBUF_IMMEDIATE) < 0 ||
+        !vram || buf_w < 480) {
+      continue;
+    }
+    uintptr_t base = (uintptr_t)vram;
+    if ((base & 0x3FFFFFFFU) >= 0x04000000U && (base & 0x3FFFFFFFU) < 0x04200000U) {
+      base |= 0x40000000U;
+    }
+
+    // Draw dark banner with glowing neon-cyan border
+    for (int y = by; y < by + box_h; y++) {
+      for (int x = bx; x < bx + box_w; x++) {
+        int border = (y == by || y == by + box_h - 1 || x == bx || x == bx + box_w - 1);
+        if (border) {
+          vram_put_pixel(base, buf_w, pfmt, x, y, 40, 245, 255);
+        } else {
+          vram_put_pixel(base, buf_w, pfmt, x, y, 8, 18, 26);
+        }
+      }
+    }
+
+    // Draw crisp white text
+    int tx = bx + 8;
+    int ty = by + 5;
+    for (int i = 0; i < len; i++) {
+      const uint8_t *g = toast_glyph_5x7(msg[i]);
+      for (int row = 0; row < 7; row++) {
+        uint8_t bits = g[row];
+        for (int col = 0; col < 5; col++) {
+          if (bits & (1U << (4 - col))) {
+            vram_put_pixel(base, buf_w, pfmt, tx + i * 6 + col, ty + row, 255, 255, 255);
+          }
+        }
+      }
+    }
+  }
+}
+
+static void convert_vram_row_to_bgr24(const void *vram_base, int buf_w, int pfmt,
+                                      int y, uint32_t w, uint8_t *dst_row) {
+  if (pfmt == PSP_DISPLAY_PIXEL_FORMAT_8888) {
+    const uint32_t *src = (const uint32_t *)vram_base + (size_t)y * (size_t)buf_w;
+    for (uint32_t x = 0; x < w; x++) {
+      uint32_t p = src[x];
+      dst_row[x * 3 + 0] = (uint8_t)((p >> 16) & 0xFFU);
+      dst_row[x * 3 + 1] = (uint8_t)((p >> 8) & 0xFFU);
+      dst_row[x * 3 + 2] = (uint8_t)(p & 0xFFU);
+    }
+  } else {
+    const uint16_t *src = (const uint16_t *)vram_base + (size_t)y * (size_t)buf_w;
+    for (uint32_t x = 0; x < w; x++) {
+      uint16_t p = src[x];
+      uint8_t r, g, b;
+      if (pfmt == PSP_DISPLAY_PIXEL_FORMAT_565) {
+        r = (uint8_t)((p & 0x1FU) << 3);
+        g = (uint8_t)(((p >> 5) & 0x3FU) << 2);
+        b = (uint8_t)(((p >> 11) & 0x1FU) << 3);
+      } else if (pfmt == PSP_DISPLAY_PIXEL_FORMAT_5551) {
+        r = (uint8_t)((p & 0x1FU) << 3);
+        g = (uint8_t)(((p >> 5) & 0x1FU) << 3);
+        b = (uint8_t)(((p >> 10) & 0x1FU) << 3);
+      } else {
+        r = (uint8_t)((p & 0x0FU) * 17U);
+        g = (uint8_t)(((p >> 4) & 0x0FU) * 17U);
+        b = (uint8_t)(((p >> 8) & 0x0FU) * 17U);
+      }
+      dst_row[x * 3 + 0] = b;
+      dst_row[x * 3 + 1] = g;
+      dst_row[x * 3 + 2] = r;
+    }
+  }
+}
+
+static void save_screenshot_bmp(void) {
+  const uint32_t w = 480, h = 272;
+  const uint32_t img_size = w * h * 3;
+  const uint32_t file_size = 54 + img_size;
+
+  // 1. Resolve output directory & filename BEFORE grabbing VRAM (no MS0 latency mid-frame)
+  const char *drive = (g_plugin_dir[0] == 'e' || g_plugin_dir[0] == 'E') ? "ef0:" : "ms0:";
+  char dir1[64], dir2[96], path[128], fname[24];
+  strcpy(dir1, drive);
+  strcat(dir1, "/PICTURE");
+  strcpy(dir2, dir1);
+  strcat(dir2, "/UnpluggedDeluxe");
+  sceIoMkdir(dir1, 0777);
+  sceIoMkdir(dir2, 0777);
+
+  static int next_shot_idx = 1;
+  SceIoStat st;
+  while (next_shot_idx < 999) {
+    fname[0] = 'R'; fname[1] = 'B'; fname[2] = 'U'; fname[3] = '_';
+    fname[4] = (char)('0' + (next_shot_idx / 100) % 10);
+    fname[5] = (char)('0' + (next_shot_idx / 10) % 10);
+    fname[6] = (char)('0' + (next_shot_idx % 10));
+    fname[7] = '.'; fname[8] = 'b'; fname[9] = 'm'; fname[10] = 'p'; fname[11] = '\0';
+    strcpy(path, dir2);
+    strcat(path, "/");
+    strcat(path, fname);
+    if (sceIoGetstat(path, &st) < 0) {
+      break;
+    }
+    next_shot_idx++;
+  }
+
+  // 2. Sync to VBlank and snapshot the live front buffer atomically into RAM (~2.5ms, zero tearing!)
+  sceDisplayWaitVblankStart();
+  void *vram = NULL;
+  int buf_w = 0;
+  int pfmt = 0;
+  if (sceDisplayGetFrameBuf(&vram, &buf_w, &pfmt, PSP_DISPLAY_SETBUF_IMMEDIATE) < 0 ||
+      !vram || buf_w < 480) {
+    return;
+  }
+
+  uintptr_t base = (uintptr_t)vram;
+  if ((base & 0x3FFFFFFFU) >= 0x04000000U && (base & 0x3FFFFFFFU) < 0x04200000U) {
+    base |= 0x40000000U;
+  }
+
+  uint32_t bpp = (pfmt == PSP_DISPLAY_PIXEL_FORMAT_8888) ? 4U : 2U;
+  uint32_t raw_size = (uint32_t)buf_w * h * bpp;
+  SceUID raw_uid = sceKernelAllocPartitionMemory(
+      PSP_MEMORY_PARTITION_USER, "UD_RAW", PSP_SMEM_High, raw_size, NULL);
+  void *raw_buf = (raw_uid >= 0) ? sceKernelGetBlockHeadAddr(raw_uid) : NULL;
+  if (raw_buf) {
+    const volatile uint32_t *src32 = (const volatile uint32_t *)base;
+    uint32_t *dst32 = (uint32_t *)raw_buf;
+    uint32_t nwords = raw_size >> 2;
+    for (uint32_t i = 0; i < nwords; i++) {
+      dst32[i] = src32[i];
+    }
+  }
+
+  SceUID fd = sceIoOpen(path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+  if (fd < 0) {
+    if (raw_uid >= 0) sceKernelFreePartitionMemory(raw_uid);
+    ud_log("Screenshot failed: could not create %s (0x%08X)", path, (unsigned int)fd);
+    show_toast_overlay("ERROR AL GUARDAR CAPTURA!", 60);
+    return;
+  }
+
+  uint8_t hdr[54];
+  memset(hdr, 0, sizeof(hdr));
+  hdr[0] = 'B'; hdr[1] = 'M';
+  hdr[2] = (uint8_t)(file_size & 0xFF);
+  hdr[3] = (uint8_t)((file_size >> 8) & 0xFF);
+  hdr[4] = (uint8_t)((file_size >> 16) & 0xFF);
+  hdr[5] = (uint8_t)((file_size >> 24) & 0xFF);
+  hdr[10] = 54;
+  hdr[14] = 40;
+  hdr[18] = (uint8_t)(w & 0xFF); hdr[19] = (uint8_t)((w >> 8) & 0xFF);
+  hdr[22] = (uint8_t)(h & 0xFF); hdr[23] = (uint8_t)((h >> 8) & 0xFF);
+  hdr[26] = 1;
+  hdr[28] = 24;
+  hdr[34] = (uint8_t)(img_size & 0xFF);
+  hdr[35] = (uint8_t)((img_size >> 8) & 0xFF);
+  hdr[36] = (uint8_t)((img_size >> 16) & 0xFF);
+  hdr[37] = (uint8_t)((img_size >> 24) & 0xFF);
+
+  const void *src_fb = raw_buf ? raw_buf : (const void *)base;
+
+  // 3. Fast single-write path when RAM permits (10x faster on Memory Stick)
+  SceUID bmp_uid = sceKernelAllocPartitionMemory(
+      PSP_MEMORY_PARTITION_USER, "UD_BMP", PSP_SMEM_High, file_size, NULL);
+  uint8_t *bmp_buf = (bmp_uid >= 0) ? (uint8_t *)sceKernelGetBlockHeadAddr(bmp_uid) : NULL;
+  if (bmp_buf) {
+    memcpy(bmp_buf, hdr, sizeof(hdr));
+    uint8_t *out_row = bmp_buf + 54;
+    for (int y = (int)h - 1; y >= 0; y--) {
+      convert_vram_row_to_bgr24(src_fb, buf_w, pfmt, y, w, out_row);
+      out_row += w * 3;
+    }
+    sceIoWrite(fd, bmp_buf, file_size);
+    sceKernelFreePartitionMemory(bmp_uid);
+  } else {
+    sceIoWrite(fd, hdr, sizeof(hdr));
+    for (int y = (int)h - 1; y >= 0; y--) {
+      convert_vram_row_to_bgr24(src_fb, buf_w, pfmt, y, w, g_shot_row);
+      sceIoWrite(fd, g_shot_row, sizeof(g_shot_row));
+    }
+  }
+
+  if (raw_uid >= 0) {
+    sceKernelFreePartitionMemory(raw_uid);
+  }
+  sceIoClose(fd);
+  next_shot_idx++;
+  ud_log("Screenshot saved: %s (fmt=%d, stride=%d, atomic=%d)", path, pfmt, buf_w, raw_buf ? 1 : 0);
+
+  // Display sleek on-screen confirmation banner AFTER saving the clean BMP
+  char toast[48];
+  strcpy(toast, "CAPTURA: ");
+  strcat(toast, fname);
+  show_toast_overlay(toast, 65);
 }
 
 static int check_song_end(SceSize args, void *argp) {
@@ -1231,15 +1701,55 @@ static int check_song_end(SceSize args, void *argp) {
   int stalled_secs = 0;
   int gameplay_probed = 0;
   int active_secs = 0;
+  int sub_ticks = 0;
+  int shot_latched = 0;
+  uint32_t last_note_cnt = (g_boot_ipc && g_boot_ipc[0] == 0x55444950U) ? g_boot_ipc[1] : 0U;
 
   while (g_running) {
-    sceKernelDelayThread(1000000); // 1 second tick so module_stop exits promptly
+    sceKernelDelayThread(50000); // 50ms tick for instant Music Note / combo screenshot
 
     if (!g_running) {
       break;
     }
 
-    // Safety guard: re-inject if the game ever reloads its SongManager table
+    // Trigger screenshot on hardware Music Note (♪) button via UDBootstrap IPC OR L+R+SELECT fallback
+    int take_shot = 0;
+    if (g_boot_ipc && g_boot_ipc[0] == 0x55444950U) {
+      uint32_t cur_note = g_boot_ipc[1];
+      if (cur_note != last_note_cnt) {
+        last_note_cnt = cur_note;
+        take_shot = 1;
+      }
+    }
+    if (!take_shot) {
+      SceCtrlData pad;
+      if (sceCtrlPeekBufferPositive(&pad, 1) > 0) {
+        const unsigned int combo = PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER | PSP_CTRL_SELECT;
+        if ((pad.Buttons & combo) == combo) {
+          if (!shot_latched) {
+            shot_latched = 1;
+            take_shot = 1;
+          }
+        } else {
+          shot_latched = 0;
+        }
+      }
+    }
+    if (take_shot) {
+      save_screenshot_bmp();
+      if (g_boot_ipc && g_boot_ipc[0] == 0x55444950U) {
+        last_note_cnt = g_boot_ipc[1];
+      }
+    }
+
+    sub_ticks++;
+    if (sub_ticks < 20) {
+      continue;
+    }
+    sub_ticks = 0;
+
+    // Safety guard: re-inject if the game ever reloads its SongManager table,
+    // and ensure IconsSM-0 custom lightning icon is patched whenever UI_1 is loaded!
     if (g_customs_injected && g_orig_song_count > 0 && custom_man.custom_count > 0) {
       uint32_t song_mgr = *(volatile uint32_t *)0x08C0B65CU;
       uint32_t sc1_addr = IS_VALID_USER_PTR(song_mgr) ? (song_mgr + 0x30U) : g_profile.song_count1_addr;
@@ -1248,6 +1758,12 @@ static int check_song_end(SceSize args, void *argp) {
       if ((uint32_t)cur_sc != expected_sc && cur_sc > 0 && cur_sc <= 256) {
         g_customs_injected = 0;
         inject_custom_songs_into_tables("reinject");
+      }
+      // Fast O(1) check on standard Quickplay IconsSM-0 address; repatches automatically after gameplay!
+      if (g_config.custom_icon &&
+          *(volatile uint32_t *)0x098FFB60U == 0x7F202003U &&
+          *(volatile uint32_t *)(0x098FFB60U - 0x280U + 0x08U) == 28U) {
+        ensure_custom_icon_atlas_patched();
       }
     }
 
@@ -1367,6 +1883,21 @@ static int main_init(void) {
     }
   }
 
+  // Hook UI strcpy sites across Quickplay / Setlist / Tour (0x08880000..0x08A00000)
+  // so custom songs display our exclusive neon-cyan lightning icon (U+044B) while official DLCs keep U+0448!
+  if (g_config.custom_icon) {
+    uint32_t jal_st = MAKE_CALL(0x08B293ECU);
+    int st_cnt = 0;
+    orig_set_icon_text = (int (*)(uint32_t, const uint8_t *, uint32_t, uint32_t))0x08B293ECU;
+    for (uint32_t pc = 0x08880000U; pc < 0x08A00000U; pc += 4U) {
+      if (*(volatile uint32_t *)pc == jal_st) {
+        _sw(MAKE_CALL(&h_set_widget_text), pc);
+        st_cnt++;
+      }
+    }
+    ud_log("Hooked %d UI text sites for custom song icon", st_cnt);
+  }
+
   // Hook all game IoFileMgrForUser calls (sceIoOpenAsync, sceIoOpen, sceIoGetstat)
   // so 2-file CUSTOMS/ folders and 0-DLC disc0 redirection work transparently!
   install_io_vfs_hooks(stub_open_async);
@@ -1443,15 +1974,41 @@ int module_start(SceSize argc, void *argp) {
   }
 
   g_plugin_dir[0] = '\0';
+  g_boot_ipc = NULL;
   if (argc > 0 && argp != NULL) {
     const char *raw = (const char *)argp;
     if (raw[0] != '\0') {
-      size_t len = strlen(raw);
-      if (len < sizeof(g_plugin_dir) - 1 && raw[len - 1] == '/') {
-        strncpy(g_plugin_dir, raw, sizeof(g_plugin_dir) - 1);
+      char dir_copy[MAX_FILE_PATH_LEN];
+      strncpy(dir_copy, raw, sizeof(dir_copy) - 1);
+      dir_copy[sizeof(dir_copy) - 1] = '\0';
+
+      // Optional "|0xXXXXXXXX" kernel IPC mailbox appended by UDBootstrap
+      char *sep = strchr(dir_copy, '|');
+      if (sep) {
+        *sep = '\0';
+        const char *hex = sep + 1;
+        if (hex[0] == '0' && (hex[1] == 'x' || hex[1] == 'X')) hex += 2;
+        uint32_t addr = 0;
+        while (*hex) {
+          char ch = *hex++;
+          uint32_t d;
+          if (ch >= '0' && ch <= '9') d = (uint32_t)(ch - '0');
+          else if (ch >= 'a' && ch <= 'f') d = (uint32_t)(ch - 'a' + 10);
+          else if (ch >= 'A' && ch <= 'F') d = (uint32_t)(ch - 'A' + 10);
+          else break;
+          addr = (addr << 4) | d;
+        }
+        if (IS_VALID_USER_PTR(addr) && *(volatile uint32_t *)addr == 0x55444950U) {
+          g_boot_ipc = (volatile uint32_t *)addr;
+        }
+      }
+
+      size_t len = strlen(dir_copy);
+      if (len > 0 && len < sizeof(g_plugin_dir) - 1 && dir_copy[len - 1] == '/') {
+        strncpy(g_plugin_dir, dir_copy, sizeof(g_plugin_dir) - 1);
         g_plugin_dir[sizeof(g_plugin_dir) - 1] = '\0';
-      } else {
-        extract_dir_from_path(raw, g_plugin_dir, sizeof(g_plugin_dir));
+      } else if (len > 0) {
+        extract_dir_from_path(dir_copy, g_plugin_dir, sizeof(g_plugin_dir));
       }
     }
   }

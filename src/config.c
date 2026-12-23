@@ -17,7 +17,8 @@ void config_set_defaults(UDConfig *cfg) {
   cfg->patch_star_thresholds = 1;
   cfg->disable_solos = 0;
   cfg->template_mode = 0;
-  cfg->custom_tag_mode = 1;
+  cfg->custom_icon = 1;
+  cfg->custom_tag_mode = 0;
   strcpy(cfg->custom_tag, "[CUSTOM]");
   cfg->heap_size_kb = 512;
   cfg->lazy_heap = 0; // auto: pre-allocate if >=28MB free, otherwise allocate lazily on song load
@@ -153,6 +154,8 @@ int config_load(const char *plugin_dir, UDConfig *cfg) {
         if (tm >= 0 && tm <= 2) {
           cfg->template_mode = tm;
         }
+      } else if (stricmp_fixed(key, "custom_icon", 32) == 0) {
+        cfg->custom_icon = parse_int(val) ? 1 : 0;
       } else if (stricmp_fixed(key, "custom_tag_mode", 32) == 0) {
         int m = parse_int(val);
         if (m >= 0 && m <= 2) {

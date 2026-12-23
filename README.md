@@ -14,8 +14,13 @@
 
 A PSP / PPSSPP plugin that enables custom songs in **Rock Band Unplugged** (`ULUS10418`, US ISO CRC32 `FC17DAFF`), refactored for better stability on real PSP hardware (ARK-4, PRO-C, LME, Adrenaline), multi-language support, simpler setup, and built-in diagnostics.
 
-### What's Improved in This Fork (`v2.4.4-fork`)
+### What's Improved in This Fork (`v2.5.0-fork`)
 
+- **Exclusive Neon-Cyan Lightning Icon ⚡ for Custom Songs (`IconsSM-0`):**
+  - Dynamically injects a custom 20×20 Rock Band-style circular neon-cyan + white-hot lightning badge directly into the game's `IconsSM-0` sprite atlas & CLUT at runtime (configurable via `custom_icon = 1` in `UnpluggedDeluxe.ini`).
+  - Artist names now display cleanly without clipping by default (`custom_tag_mode = 0`, optional `[CUSTOM]` text tag still configurable).
+- **Built-in Tear-Free Screenshot Capture (`♪` Music Note Button + On-Screen Toast):**
+  - Press the PSP hardware **Music Note (`♪`)** button (or `L + R + SELECT` on PPSSPP) anytime to snap an atomic, tear-free 480×272 24-bit `.bmp` to `ms0:/PICTURE/UnpluggedDeluxe/RBU_xxx.bmp`, followed by a sleek neon-cyan confirmation banner.
 - **True 0-DLC & 0-NPDRM Mode (zero official DLCs, zero `MUSIC/` folder, zero `nploader` required!):**
   - Drop just `.ATM` + `.RBU` (and optional `.AT3` preview) inside `ms0:/PSP/GAME/ULUS10418/CUSTOMS/<AnySongName>/` — works even with **no `MUSIC/` folder at all** and **no official DLCs installed**!
   - Full VFS + NPDRM bypass (`sceIoOpenAsync` / `sceIoOpen` / `sceIoGetstat` / `sceIoDopen` / `sceIoIoctl` / `sceNpDrmEdataSetupKey` / `sceNpDrmEdataGetDataSize`) loads `BEATMATCH.STR` directly from `disc0:` (`AQUALUNG`) in plain mode, unlocks customs in Quickplay immediately (even without "Unlock All Songs"), and computes dynamic dictionary offsets for any DLC count (0 to 57+).
@@ -24,8 +29,8 @@ A PSP / PPSSPP plugin that enables custom songs in **Rock Band Unplugged** (`ULU
   - Automatically computes the real duration from each `.RBU` chart and patches `track_root + 0x124` (`song_end_ms`) in memory (removes the 06:57 template length limit — verified on 7+ minute songs!).
   - Deterministic FNV-1a save IDs so every custom song keeps its own permanent score/star record.
   - Automatically recalculates all 6 star cutoffs (`track_root + 0x30C..0x320` and `+0x304`) proportionally to each custom's actual note/sustain base points.
-- **Visual `[CUSTOM]` badge & full 3-table dictionary relocation (`d1` / `d2` / `d3`):**
-  - Configurable `custom_tag` / `custom_tag_mode` in `UnpluggedDeluxe.ini` (default: `Artist [CUSTOM]`).
+- **Full 3-table dictionary relocation (`d1` / `d2` / `d3`) & optional `[CUSTOM]` tag:**
+  - Optional `custom_tag` / `custom_tag_mode` in `UnpluggedDeluxe.ini` (defaults to `0` since `v2.5.0-fork` displays the exclusive lightning badge).
   - Relocates **all three** parallel language dictionary tables (`+0x00`, `+0x30`, `+0x60`) into dedicated zero-initialized buffers, eliminating Quickplay crashes with 2+ custom songs or in 0-DLC mode.
 - **Open-source RBU Studio audio pipeline (`tools/rbu_studio/`):**
   - Full 5-stem multi-track `.ATM` (ATRAC3 66 kbps `0x0270`, 3-QMF bands) and stereo ATRAC3+ (`0xFFFE`) `_PREVIEW.AT3` encoding using open-source `atracdenc` + `ffmpeg` (zero Sony `at3tool.exe` required!) with pure-Python HC-128 encryption.
@@ -150,8 +155,13 @@ Outputs:
 
 Plugin para PSP / PPSSPP que permite cargar canciones personalizadas (*customs*) en **Rock Band Unplugged** (`ULUS10418`, ISO US con CRC32 `FC17DAFF`), refactorizado para mejorar la estabilidad en PSP real (ARK-4, PRO-C, LME, Adrenaline), añadir soporte multiidioma, simplificar la instalación e incorporar diagnósticos integrados.
 
-### Mejoras de este Fork (`v2.4.4-fork`)
+### Mejoras de este Fork (`v2.5.0-fork`)
 
+- **Ícono Exclusivo de Rayo Neón-Cian ⚡ para Canciones Custom (`IconsSM-0`):**
+  - Inyecta dinámicamente un ícono circular 20×20 estilo Rock Band con aro neón-cian y rayo blanco ⚡ directamente en el atlas de sprites y paleta `IconsSM-0` del juego en tiempo de ejecución (configurable con `custom_icon = 1` en `UnpluggedDeluxe.ini`).
+  - Los nombres de artista se muestran completos y limpios por defecto (`custom_tag_mode = 0`, con la etiqueta `[CUSTOM]` opcional aún configurable).
+- **Capturas de Pantalla Integradas sin Tearing (Botón `♪` Corchea + Aviso en Pantalla):**
+  - Presiona el botón físico de la **Corchea (`♪`)** en tu PSP (o `L + R + SELECT` en PPSSPP) en cualquier momento para guardar un `.bmp` nítido de 480×272 en `ms0:/PICTURE/UnpluggedDeluxe/RBU_xxx.bmp` mediante captura atómica en VBlank, con un aviso neón-cian en pantalla al terminar.
 - **Modo 0-DLC y 0-NPDRM real (sin DLCs oficiales, sin carpeta `MUSIC/`, sin `nploader`!):**
   - Solo crea una carpeta en `ms0:/PSP/GAME/ULUS10418/CUSTOMS/<NombreCancion>/` y coloca tu `.ATM` + `.RBU` (y opcional `.AT3` de preview): funciona incluso **sin carpeta `MUSIC/`** y **sin ningún DLC oficial instalado**.
   - Redirección VFS + bypass NPDRM (`sceIoOpenAsync` / `sceIoOpen` / `sceIoGetstat` / `sceIoDopen` / `sceIoIoctl` / `sceNpDrmEdataSetupKey` / `sceNpDrmEdataGetDataSize`) que carga `BEATMATCH.STR` directo desde `disc0:` (`AQUALUNG`) en modo plano, muestra los customs desbloqueados en Quickplay al instante (incluso sin "Desbloquear todas las canciones") y calcula dinámicamente los offsets del diccionario para cualquier cantidad de DLCs.
@@ -160,8 +170,8 @@ Plugin para PSP / PPSSPP que permite cargar canciones personalizadas (*customs*)
   - Calcula automáticamente la duración real desde el `.RBU` y parchea `track_root + 0x124` (`song_end_ms`) en memoria (adiós al límite de 06:57 — probado en canciones de más de 7 minutos!).
   - IDs de guardado deterministas (FNV-1a) para que cada custom mantenga su propio puntaje y estrellas sin colisiones.
   - Recalcula automáticamente los 6 umbrales de estrellas (`track_root + 0x30C..0x320` y `+0x304`) en proporción a las notas y sustains reales de cada custom.
-- **Distintivo visual `[CUSTOM]` y reubicación completa de las 3 tablas de diccionario (`d1` / `d2` / `d3`):**
-  - Etiqueta configurable (`custom_tag` / `custom_tag_mode`) en `UnpluggedDeluxe.ini` (por defecto: `Artista [CUSTOM]`).
+- **Reubicación completa de las 3 tablas de diccionario (`d1` / `d2` / `d3`) y etiqueta `[CUSTOM]` opcional:**
+  - Etiqueta opcional (`custom_tag` / `custom_tag_mode`) en `UnpluggedDeluxe.ini` (por defecto `0` desde `v2.5.0-fork` al contar con el ícono exclusivo de rayo ⚡).
   - Reubica **las tres** tablas paralelas del diccionario (`+0x00`, `+0x30`, `+0x60`) a buffers propios en cero, eliminando los congelamientos en Quickplay con 2 o más customs y en modo 0-DLC.
 - **Pipeline de audio open-source en RBU Studio (`tools/rbu_studio/`):**
   - Codificación completa de `.ATM` multipista (5 stems independientes en ATRAC3 66 kbps `0x0270`, 3 bandas QMF) y `_PREVIEW.AT3` estéreo ATRAC3+ (`0xFFFE`) usando `atracdenc` open-source + `ffmpeg` (sin depender de `at3tool.exe` de Sony) con encriptación HC-128 en Python puro.
