@@ -14,8 +14,19 @@
 
 A PSP / PPSSPP plugin that enables custom songs in **Rock Band Unplugged** (`ULUS10418`, US ISO CRC32 `FC17DAFF`), refactored for better stability on real PSP hardware (ARK-4, PRO-C, LME, Adrenaline), multi-language support, simpler setup, and built-in diagnostics.
 
-### What's Improved in This Fork (`v2.5.0-fork`)
+### What's Improved in This Fork (`v2.6.1-fork`)
 
+- **Long-Name Stack Overflow Fix & Extra Free RAM Headroom (`v2.6.1-fork`):**
+  - Automatically generates compact, deterministic 18-character alphanumeric virtual IDs (shorter than stock 19-char `YOURENOROCKNROLLFUN`) mapped transparently via VFS to your actual folder on disk — fixes Quickplay audio-beep freezes and `.ATM` load crashes on customs with long folder names (`25+` chars) without renaming any folders!
+  - Lowered default custom heap from 512 KB to 320 KB (`UnpluggedDeluxe.ini`), freeing +192 KB extra user RAM for `sceAtrac` / `sceIoOpenAsync` on real PSP hardware.
+- **In-RAM `BEATMATCH` Screen Effects (`RBFX`) & Official `GameGem` / Solo / Phrase Fixes (`v2.6.0-fork`):**
+  - Optional backwards-compatible `RBFX` trailer at the end of `.RBU` patches the loaded `BEATMATCH` script VM event list directly in RAM (`0x096E5280`) with zero extra heap allocation — strips random template `AQUALUNG` filters and injects any of 13 verified screen effects (`fx38`–`fx52`: VHS, Night Vision, Sepia, B&W, Negative, Motion Blur, Kaleidoscope, etc.) in 0-DLC 2-file mode!
+  - Official `GameGem` binary packing (`dur_ms`, `dur_ms+94`, `dur_ticks`, HOPO/alt byte, official solo gem flags + chord button counting) and exact `MeasureChange.measure` indices fix overly long phrases and solo percentage bugs.
+- **RBU Studio Pro Upgrades (`tools/rbu_studio/`):**
+  - **Visual Phrase (`BarInfo`), Tempo/TimeSig & Screen FX Editor:** cut/merge phrases on the timeline, 1-click auto-split for overly long slow measures, live BPM/time-signature markers, and a dedicated Screen Effects strip.
+  - **PSP Harmonix-Style Chart Polisher (`chart_polisher.py`):** Viterbi hand-alternation for fast runs (`≤ 150 ms`), awkward D-pad `Left+Up` chord fix, *The Trooper* / official p99 Expert humanizer, repetition spreader, and 5-level simplifier.
+  - **Rock Band 3 Xbox 360 CON (`.rb3con`) Importer (`rb3con_importer.py`):** pure-Python STFS + `songs.dta` reader + `ffmpeg` multitrack `.mogg` stem splitter (for unencrypted `0x0A` `.mogg` packages).
+  - **Workflow & Audio Sync:** Undo/Redo (`Ctrl+Z`/`Ctrl+Y`), Select/Copy/Paste/Delete (`Ctrl+C`/`Ctrl+V`), live **Audio Offset (ms)** with 1-click *"Playhead → 1st Note"* alignment baked into `.ATM`, in-game volume gain (`-12` to `+12 dB`), and streaming binary `.flac` (including 24-bit/96 kHz) upload with automatic browser preview.
 - **Exclusive Neon-Cyan Lightning Icon ⚡ for Custom Songs (`IconsSM-0`):**
   - Dynamically injects a custom 20×20 Rock Band-style circular neon-cyan + white-hot lightning badge directly into the game's `IconsSM-0` sprite atlas & CLUT at runtime (configurable via `custom_icon = 1` in `UnpluggedDeluxe.ini`).
   - Artist names now display cleanly without clipping by default (`custom_tag_mode = 0`, optional `[CUSTOM]` text tag still configurable).
@@ -140,6 +151,7 @@ Outputs:
 ### Acknowledgements
 
 - **[maodus](https://github.com/maodus/UnpluggedDeluxe)** — original UnpluggedDeluxe, ATMTool, mid2rbu, and RBUTool.
+- **[mabifield](https://github.com/mabifield/rbu-custom-songs)** (MIT) — RBU `BEATMATCH` screen-effects VM discovery, official `GameGem` field documentation, PSP hand-alternation / humanizer algorithms, and STFS/DTA `.rb3con` format notes.
 - MiloHax Discord server.
 - Contributors of the RB3 decompilation effort.
 
@@ -155,8 +167,19 @@ Outputs:
 
 Plugin para PSP / PPSSPP que permite cargar canciones personalizadas (*customs*) en **Rock Band Unplugged** (`ULUS10418`, ISO US con CRC32 `FC17DAFF`), refactorizado para mejorar la estabilidad en PSP real (ARK-4, PRO-C, LME, Adrenaline), añadir soporte multiidioma, simplificar la instalación e incorporar diagnósticos integrados.
 
-### Mejoras de este Fork (`v2.5.0-fork`)
+### Mejoras de este Fork (`v2.6.1-fork`)
 
+- **Corrección de Crash por Nombres Largos y Más RAM Libre (`v2.6.1-fork`):**
+  - Genera automáticamente IDs virtuales cortos de máximo 18 caracteres alfanuméricos (menores que el oficial `YOURENOROCKNROLLFUN` de 19 chars) redirigidos por VFS a tu carpeta real — elimina los pitidos/apagones en Quickplay y freezes al abrir `.ATM` en canciones con nombres de carpeta largos (`25+` caracteres), ¡sin renombrar carpetas!
+  - Heap por defecto reducido de 512 KB a 320 KB (`UnpluggedDeluxe.ini`), liberando +192 KB extra de RAM de usuario para `sceAtrac` en PSP real.
+- **Efectos de Pantalla `BEATMATCH` en RAM (`RBFX`) y Corrección Oficial de `GameGem`, Solos y Compases (`v2.6.0-fork`):**
+  - Bloque opcional y retrocompatible `RBFX` al final del `.RBU` que parchea en RAM la tabla de scripts del `BEATMATCH` (`0x096E5280`) sin gastar heap extra — limpia los filtros aleatorios heredados de `AQUALUNG` e inyecta cualquiera de los 13 efectos verificados (`fx38`–`fx52`: VHS, Visión Nocturna, Sepia, B&N, Negativo, Motion Blur, Caleidoscopio, etc.) en modo 0-DLC de 2 archivos.
+  - Empaquetado oficial de `GameGem` (`dur_ms`, `dur_ms+94`, `dur_ticks`, byte HOPO/alternancia, flags oficiales de solo y conteo por botones en acordes) e índices reales de `MeasureChange.measure` para corregir compases/frases larguísimos y solos.
+- **RBU Studio Pro (`tools/rbu_studio/`):**
+  - **Editor visual de Frases (`BarInfo`), Tempo/Compás y Efectos FX:** cortar/unir frases con un clic, auto-cortar compases lentos/largos, marcadores de BPM/métrica y pista dedicada de efectos de pantalla.
+  - **Pulidor PSP estilo Harmonix (`chart_polisher.py`):** alternancia de manos Viterbi en tramos rápidos (`≤ 150 ms`), arreglo de acordes `← + ↑` en el D-pad, humanizador Experto (*The Trooper* / oficiales p99), repartidor de repeticiones y simplificador de 5 niveles.
+  - **Importador de paquetes Rock Band 3 Xbox 360 CON (`.rb3con`) (`rb3con_importer.py`):** lector STFS + `songs.dta` en Python puro y separación de `.mogg` multicanal sin cifrar (`0x0A`) con `ffmpeg`.
+  - **Productividad y Sincronización de Audio:** Deshacer/Rehacer (`Ctrl+Z`/`Ctrl+Y`), Seleccionar/Copiar/Pegar/Borrar (`Ctrl+C`/`Ctrl+V`), **Offset de audio (ms)** en vivo con botón *"Cabezal → 1ª nota"* horneado al `.ATM`, volumen en el juego (`-12` a `+12 dB`) y subida binaria directa de `.flac` (incluyendo 24-bit/96 kHz) con preview automático para navegador.
 - **Ícono Exclusivo de Rayo Neón-Cian ⚡ para Canciones Custom (`IconsSM-0`):**
   - Inyecta dinámicamente un ícono circular 20×20 estilo Rock Band con aro neón-cian y rayo blanco ⚡ directamente en el atlas de sprites y paleta `IconsSM-0` del juego en tiempo de ejecución (configurable con `custom_icon = 1` en `UnpluggedDeluxe.ini`).
   - Los nombres de artista se muestran completos y limpios por defecto (`custom_tag_mode = 0`, con la etiqueta `[CUSTOM]` opcional aún configurable).
@@ -281,5 +304,6 @@ Archivos generados:
 ### Agradecimientos
 
 - **[maodus](https://github.com/maodus/UnpluggedDeluxe)** — autor original de UnpluggedDeluxe, ATMTool, mid2rbu y RBUTool.
+- **[mabifield](https://github.com/mabifield/rbu-custom-songs)** (MIT) — hallazgos de la VM de efectos de pantalla en `BEATMATCH`, documentación de campos oficiales de `GameGem`, algoritmos de alternancia de manos/humanizador PSP y notas de formato STFS/DTA `.rb3con`.
 - Servidor de Discord MiloHax.
 - Colaboradores del proyecto de decompilación de RB3.

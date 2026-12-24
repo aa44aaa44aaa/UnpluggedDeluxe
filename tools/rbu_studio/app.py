@@ -56,10 +56,17 @@ from rbu_studio.chart_importer import (
     import_any_chart,
     parse_song_ini,
 )
+from rbu_studio.chart_polisher import polish_chart
+from rbu_studio.rb3con_importer import (
+    extract_rb3con_to_folder,
+    is_stfs_bytes,
+    is_stfs_package,
+)
 from rbu_studio.rbu_format import (
     DIFF_NAMES,
     RBUChart,
     RBU_DIFFICULTIES,
+    RBU_EFFECTS,
     RBU_ERAS,
     RBU_GENRES,
     TRACK_NAMES,
@@ -70,10 +77,10 @@ from rbu_studio.rbu_format import (
 
 
 def sanitize_song_id(name: str) -> str:
-    clean = re.sub(r"[^A-Za-z0-9_]", "", (name or "CUSTOMSONG").upper())
+    clean = re.sub(r"[^A-Za-z0-9]", "", (name or "CUSTOMSONG").upper())
     if not clean:
         clean = "CUSTOMSONG"
-    return clean[:32]
+    return clean[:18]
 
 
 def detect_psp_customs_dirs() -> List[str]:
@@ -130,6 +137,7 @@ class StudioState:
         self.existing_atm: Optional[Path] = None
         self.existing_preview: Optional[Path] = None
         self.preview_start_ms: int = 30000
+        self.audio_offset_ms: int = 0
         self.song_id: str = "MYCUSTOM"
 
     def stems_payload(self) -> Dict[str, str]:
@@ -177,11 +185,13 @@ class StudioHandler(BaseHTTPRequestHandler):
                     "genres": RBU_GENRES,
                     "eras": RBU_ERAS,
                     "difficulties": RBU_DIFFICULTIES,
+                    "effects_catalog": RBU_EFFECTS,
                     "tracks": list(TRACK_NAMES),
                     "diff_names": list(DIFF_NAMES),
                     "has_audio": bool(audio_name) or bool(STATE.stems),
                     "audio_name": audio_name,
                     "stems": STATE.stems_payload(),
+                    "audio_offset_ms": STATE.audio_offset_ms,
                     "song_id": STATE.song_id,
                     "existing_atm": str(STATE.existing_atm) if STATE.existing_atm else "",
                     "atm_info": atm_info,
@@ -200,7 +210,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             if not sp or not sp.is_file():
                 self.send_error(HTTPStatus.NOT_FOUND, "Stem not loaded")
                 return
-            self._serve_file_range(sp)
+            self._serve_file_range(self._browser_playable_audio(sp))
             return
 
         if path == "/api/audio":
@@ -209,7 +219,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             if not ap or not ap.is_file():
                 self.send_error(HTTPStatus.NOT_FOUND, "No audio loaded")
                 return
-            self._serve_file_range(ap)
+            self._serve_file_range(self._browser_playable_audio(ap))
             return
 
         if path == "/api/download-rbu":
@@ -241,10 +251,46 @@ class StudioHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _browser_playable_audio(self, file_path: Path) -> Path:
+        """
+        Convert hi-res / .flac / .m4a / .opus stems to a cached 44.1 kHz stereo OGG
+        for guaranteed Web Audio decoding in all browsers (e.g. 24-bit/96kHz FLAC),
+        while keeping the original lossless file for PSP .ATM encoding.
+        """
+        if file_path.suffix.lower() not in (".flac", ".m4a", ".opus"):
+            return file_path
+        tools = detect_audio_tools()
+        ffmpeg = tools.get("ffmpeg")
+        if not ffmpeg:
+            return file_path
+        st = file_path.stat()
+        cache_name = f"preview_{file_path.stem}_{st.st_size}_{int(st.st_mtime)}.ogg"
+        cached = STATE.temp_dir / re.sub(r"[^A-Za-z0-9_.-]", "_", cache_name)
+        if cached.is_file() and cached.stat().st_size > 1024:
+            return cached
+        r = subprocess.run(
+            [ffmpeg, "-y", "-i", str(file_path), "-ar", "44100", "-ac", "2", "-c:a", "libvorbis", "-q:a", "5", str(cached)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        if r.returncode == 0 and cached.is_file() and cached.stat().st_size > 1024:
+            return cached
+        return file_path
+
     def _serve_file_range(self, file_path: Path) -> None:
         size = file_path.stat().st_size
-        ctype, _ = mimetypes.guess_type(str(file_path))
-        ctype = ctype or "audio/mpeg"
+        ext_mime = {
+            ".flac": "audio/flac",
+            ".ogg": "audio/ogg",
+            ".opus": "audio/ogg",
+            ".wav": "audio/wav",
+            ".mp3": "audio/mpeg",
+            ".m4a": "audio/mp4",
+        }
+        ctype = ext_mime.get(file_path.suffix.lower())
+        if not ctype:
+            ctype, _ = mimetypes.guess_type(str(file_path))
+            ctype = ctype or "audio/mpeg"
         rng = self.headers.get("Range")
         if rng and rng.startswith("bytes="):
             parts = rng[6:].split("-")
@@ -271,10 +317,51 @@ class StudioHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
 
+    def _read_raw_upload_to_file(self, dest: Path) -> int:
+        """Stream raw binary POST body directly to disk (handles large FLAC/WAV files)."""
+        length = int(self.headers.get("Content-Length", "0"))
+        remaining = length
+        with dest.open("wb") as f:
+            while remaining > 0:
+                chunk = self.rfile.read(min(65536, remaining))
+                if not chunk:
+                    break
+                f.write(chunk)
+                remaining -= len(chunk)
+        return length - remaining
+
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path
+        ctype = (self.headers.get("Content-Type") or "").lower()
+        is_raw_bin = ctype.startswith("application/octet-stream")
         try:
+            # Fast streaming binary upload path for large files (.flac, .wav, .rb3con, .atm, etc.)
+            if is_raw_bin and path == "/api/upload-stem":
+                from urllib.parse import unquote
+                slot = int(self.headers.get("X-Slot", "-1"))
+                if slot not in range(5):
+                    self._send_json({"ok": False, "error": "Slot must be 0..4"}, 400)
+                    return
+                filename = Path(unquote(self.headers.get("X-Filename", f"stem_{slot}.flac"))).name
+                dest = STATE.temp_dir / f"stem{slot}_{filename}"
+                self._read_raw_upload_to_file(dest)
+                with STATE.lock:
+                    STATE.stems[slot] = dest
+                    if STATE.audio_path is None:
+                        STATE.audio_path = dest
+                    stems_out = STATE.stems_payload()
+                self._send_json({"ok": True, "slot": slot, "filename": filename, "stems": stems_out})
+                return
+
+            if is_raw_bin and path == "/api/upload":
+                from urllib.parse import unquote
+                filename = Path(unquote(self.headers.get("X-Filename", "upload.bin"))).name
+                dest = STATE.temp_dir / filename
+                self._read_raw_upload_to_file(dest)
+                self._handle_uploaded_file(dest, filename)
+                return
+
             body = self._read_json()
 
             if path == "/api/new":
@@ -310,6 +397,14 @@ class StudioHandler(BaseHTTPRequestHandler):
                 if not src.exists():
                     self._send_json({"ok": False, "error": f"Path not found: {src}"}, 400)
                     return
+                con_warnings: List[str] = []
+                if src.is_file() and is_stfs_package(src):
+                    con_dir = STATE.temp_dir / f"rb3con_{sanitize_song_id(src.stem)}"
+                    if con_dir.exists():
+                        shutil.rmtree(con_dir, ignore_errors=True)
+                    con_res = extract_rb3con_to_folder(src, con_dir)
+                    con_warnings = list(con_res.get("warnings", []))
+                    src = con_dir
                 chart, meta = import_any_chart(src)
                 src_dir = src if src.is_dir() else src.parent
                 stem_groups = discover_audio_stem_groups(src_dir)
@@ -363,6 +458,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                     "stems_found": [
                         f"{k}:{'+'.join(x.name for x in v)}" for k, v in sorted(stem_groups.items())
                     ],
+                    "warnings": con_warnings,
                     "chart": chart.to_dict(),
                 })
                 return
@@ -443,58 +539,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                 raw = base64.b64decode(raw_b64)
                 dest = STATE.temp_dir / filename
                 dest.write_bytes(raw)
-                ext = dest.suffix.lower()
-
-                if ext in (".mid", ".chart", ".rbu"):
-                    ini = parse_song_ini(STATE.temp_dir / "song.ini")
-                    chart, _ = import_any_chart(dest)
-                    with STATE.lock:
-                        STATE.chart = chart
-                        STATE.song_id = sanitize_song_id(chart.title or dest.stem)
-                        if ini:
-                            STATE.preview_start_ms = int(ini.get("preview_start_time", "30000") or "30000")
-                    self._send_json({"ok": True, "kind": "chart", "song_id": STATE.song_id, "chart": chart.to_dict()})
-                    return
-
-                if ext == ".ini":
-                    ini = parse_song_ini(dest)
-                    with STATE.lock:
-                        from rbu_studio.chart_importer import _apply_song_ini
-                        _apply_song_ini(STATE.chart, ini)
-                        STATE.song_id = sanitize_song_id(STATE.chart.title)
-                        res_chart = STATE.chart.to_dict()
-                    self._send_json({"ok": True, "kind": "ini", "song_id": STATE.song_id, "chart": res_chart})
-                    return
-
-                if ext == ".atm":
-                    atm_info = inspect_atm_codec(dest)
-                    with STATE.lock:
-                        STATE.existing_atm = dest
-                    self._send_json({"ok": True, "kind": "atm", "existing_atm": str(dest), "atm_info": atm_info})
-                    return
-
-                if ext in AUDIO_EXTS:
-                    # Auto-detect stem slot from filename (drums/bass/guitar/vocals/backing)
-                    low = dest.stem.lower()
-                    slot = 4
-                    if "drum" in low:
-                        slot = 0
-                    elif "bass" in low or "rhythm" in low:
-                        slot = 1
-                    elif "guitar" in low or "lead" in low:
-                        slot = 2
-                    elif "vocal" in low or "vox" in low:
-                        slot = 3
-                    with STATE.lock:
-                        STATE.stems[slot] = dest
-                        STATE.audio_path = dest
-                        if STATE.source_dir is None:
-                            STATE.source_dir = STATE.temp_dir
-                        stems_out = STATE.stems_payload()
-                    self._send_json({"ok": True, "kind": "audio", "slot": slot, "audio_name": filename, "stems": stems_out})
-                    return
-
-                self._send_json({"ok": False, "error": f"Unsupported file extension: {ext}"}, 400)
+                self._handle_uploaded_file(dest, filename)
                 return
 
             if path == "/api/save-chart":
@@ -503,7 +548,59 @@ class StudioHandler(BaseHTTPRequestHandler):
                     STATE.chart = chart
                     if body.get("song_id"):
                         STATE.song_id = sanitize_song_id(str(body["song_id"]))
+                    if "audio_offset_ms" in body:
+                        STATE.audio_offset_ms = max(-30000, min(30000, int(round(float(body["audio_offset_ms"] or 0)))))
                 self._send_json({"ok": True, "song_id": STATE.song_id, "chart": chart.to_dict()})
+                return
+
+            if path == "/api/auto-split-bars":
+                chart = RBUChart.from_dict(body.get("chart", {}))
+                max_ms = max(1200.0, min(10000.0, float(body.get("max_bar_ms", 3200.0))))
+                scope = str(body.get("scope", "track"))  # "track", "all_diffs", or "all"
+                diff_idx = max(0, min(3, int(body.get("diff", 3))))
+                track_idx = max(0, min(3, int(body.get("track", 2))))
+                total_splits = 0
+                diffs = range(4) if scope in ("all_diffs", "all") else [diff_idx]
+                tracks = range(4) if scope == "all" else [track_idx]
+                for d in diffs:
+                    for t in tracks:
+                        total_splits += chart.auto_split_long_bars(d, t, max_bar_ms=max_ms)
+                chart.rebuild_derived_structures()
+                with STATE.lock:
+                    STATE.chart = chart
+                self._send_json({"ok": True, "splits": total_splits, "chart": chart.to_dict()})
+                return
+
+            if path == "/api/reset-bars":
+                chart = RBUChart.from_dict(body.get("chart", {}))
+                scope = str(body.get("scope", "track"))
+                diff_idx = max(0, min(3, int(body.get("diff", 3))))
+                track_idx = max(0, min(3, int(body.get("track", 2))))
+                diffs = range(4) if scope in ("all_diffs", "all") else [diff_idx]
+                tracks = range(4) if scope == "all" else [track_idx]
+                for d in diffs:
+                    for t in tracks:
+                        chart.difficulties[d].custom_bars[t] = False
+                        chart.difficulties[d].bars[t] = []
+                chart.rebuild_derived_structures()
+                with STATE.lock:
+                    STATE.chart = chart
+                self._send_json({"ok": True, "chart": chart.to_dict()})
+                return
+
+            if path == "/api/polish-chart":
+                chart = RBUChart.from_dict(body.get("chart", {}))
+                action = str(body.get("action", "humanize"))
+                scope = str(body.get("scope", "track"))
+                diff_idx = max(0, min(3, int(body.get("diff", 3))))
+                track_idx = max(0, min(3, int(body.get("track", 2))))
+                level = max(1, min(5, int(body.get("level", 2))))
+                stats = polish_chart(
+                    chart, action=action, diff_idx=diff_idx, track_idx=track_idx, scope=scope, level=level
+                )
+                with STATE.lock:
+                    STATE.chart = chart
+                self._send_json({"ok": True, "stats": stats, "chart": chart.to_dict()})
                 return
 
             if path == "/api/auto-diff":
@@ -530,6 +627,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                 out_root = Path(str(body.get("out_dir") or (STUDIO_DIR / "output" / "CUSTOMS")).strip().strip('"'))
                 build_audio = bool(body.get("build_audio", True))
                 build_preview = bool(body.get("build_preview", True))
+                volume_db = max(-12.0, min(12.0, float(body.get("volume_db", 0.0) or 0.0)))
+                audio_offset_ms = max(-30000, min(30000, int(round(float(body.get("audio_offset_ms", 0) or 0)))))
 
                 dest = out_root / song_id
                 dest.mkdir(parents=True, exist_ok=True)
@@ -548,6 +647,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                 with STATE.lock:
                     STATE.chart = chart
                     STATE.song_id = song_id
+                    STATE.audio_offset_ms = audio_offset_ms
                     ex_atm = STATE.existing_atm
                     ex_prev = STATE.existing_preview
                     src_dir = STATE.source_dir
@@ -560,8 +660,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                     prev_out = (dest / f"{song_id}_PREVIEW.AT3") if build_preview else None
                     audio_src = src_dir if (src_dir and discover_audio_stems(src_dir)) else aud_path
 
-                    # If user explicitly loaded custom stems, prefer encoding those over an old ATM
-                    prefer_new_stems = bool(body.get("prefer_stems", bool(exp_stems)))
+                    # If user explicitly loaded custom stems or requested volume/offset shift, encode fresh ATM
+                    prefer_new_stems = bool(body.get("prefer_stems", bool(exp_stems))) or (abs(volume_db) > 0.05) or (audio_offset_ms != 0)
                     if ex_atm and ex_atm.is_file() and body.get("reuse_existing_atm", True) and not prefer_new_stems:
                         info = inspect_atm_codec(ex_atm)
                         if info.get("ok"):
@@ -585,6 +685,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                                 duration_sec=chart.get_duration_ms() / 1000.0 + 3.0,
                                 preview_start_ms=prev_ms,
                                 explicit_stems=exp_stems if exp_stems else None,
+                                volume_db=volume_db,
+                                audio_offset_ms=audio_offset_ms,
                             )
                             result["atm"] = info["atm"]
                             result["preview"] = info["preview"]
@@ -602,9 +704,125 @@ class StudioHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             self._send_json({"ok": False, "error": str(exc)}, 500)
 
+    def _handle_uploaded_file(self, dest: Path, filename: str) -> None:
+        ext = dest.suffix.lower()
+
+        if is_stfs_package(dest):
+            con_dir = STATE.temp_dir / f"rb3con_{sanitize_song_id(dest.stem)}"
+            if con_dir.exists():
+                shutil.rmtree(con_dir, ignore_errors=True)
+            con_res = extract_rb3con_to_folder(dest, con_dir)
+            chart, meta = import_any_chart(con_dir)
+            stem_groups = discover_audio_stem_groups(con_dir)
+            tools = detect_audio_tools()
+            stems: Dict[int, Path] = {}
+            slot_labels = ("drums", "bass", "guitar", "vocals", "backing")
+            for slot, flist in stem_groups.items():
+                non_at3 = [f for f in flist if f.suffix.lower() != ".at3"]
+                if not non_at3:
+                    continue
+                if len(non_at3) > 1:
+                    stems[slot] = merge_stem_group_if_needed(
+                        non_at3, STATE.temp_dir / f"merged_{slot_labels[slot]}.ogg", tools
+                    )
+                else:
+                    stems[slot] = non_at3[0]
+            browser_audio = None
+            for slot in (4, 2, 0, 1, 3):
+                if slot in stems:
+                    browser_audio = stems[slot]
+                    break
+            with STATE.lock:
+                STATE.chart = chart
+                STATE.source_dir = con_dir
+                STATE.audio_path = browser_audio
+                STATE.stems = stems
+                STATE.existing_atm = None
+                STATE.existing_preview = None
+                STATE.song_id = sanitize_song_id(chart.title or dest.stem)
+                try:
+                    STATE.preview_start_ms = int(meta.get("preview_start_time", "30000") or "30000")
+                except ValueError:
+                    STATE.preview_start_ms = 30000
+                stems_out = STATE.stems_payload()
+            self._send_json({
+                "ok": True,
+                "kind": "rb3con",
+                "song_id": STATE.song_id,
+                "stems": stems_out,
+                "warnings": con_res.get("warnings", []),
+                "chart": chart.to_dict(),
+            })
+            return
+
+        if ext in (".mid", ".chart", ".rbu"):
+            ini = parse_song_ini(STATE.temp_dir / "song.ini")
+            chart, _ = import_any_chart(dest)
+            with STATE.lock:
+                STATE.chart = chart
+                STATE.song_id = sanitize_song_id(chart.title or dest.stem)
+                if ini:
+                    STATE.preview_start_ms = int(ini.get("preview_start_time", "30000") or "30000")
+            self._send_json({"ok": True, "kind": "chart", "song_id": STATE.song_id, "chart": chart.to_dict()})
+            return
+
+        if ext == ".ini":
+            ini = parse_song_ini(dest)
+            with STATE.lock:
+                from rbu_studio.chart_importer import _apply_song_ini
+                _apply_song_ini(STATE.chart, ini)
+                STATE.song_id = sanitize_song_id(STATE.chart.title)
+                res_chart = STATE.chart.to_dict()
+            self._send_json({"ok": True, "kind": "ini", "song_id": STATE.song_id, "chart": res_chart})
+            return
+
+        if ext == ".atm":
+            atm_info = inspect_atm_codec(dest)
+            with STATE.lock:
+                STATE.existing_atm = dest
+            self._send_json({"ok": True, "kind": "atm", "existing_atm": str(dest), "atm_info": atm_info})
+            return
+
+        if ext in AUDIO_EXTS:
+            low = dest.stem.lower()
+            slot = 4
+            if "drum" in low:
+                slot = 0
+            elif "bass" in low or "rhythm" in low:
+                slot = 1
+            elif "guitar" in low or "lead" in low:
+                slot = 2
+            elif "vocal" in low or "vox" in low:
+                slot = 3
+            with STATE.lock:
+                STATE.stems[slot] = dest
+                STATE.audio_path = dest
+                if STATE.source_dir is None:
+                    STATE.source_dir = STATE.temp_dir
+                stems_out = STATE.stems_payload()
+            self._send_json({"ok": True, "kind": "audio", "slot": slot, "audio_name": filename, "stems": stems_out})
+            return
+
+        self._send_json({"ok": False, "error": f"Unsupported file extension: {ext}"}, 400)
+
 
 def run_cli_convert(args) -> int:
     src = Path(args.convert)
+    con_tmp = None
+    if src.is_file() and is_stfs_package(src):
+        con_tmp = Path(tempfile.mkdtemp(prefix="rbu_cli_con_"))
+        con_res = extract_rb3con_to_folder(src, con_tmp)
+        for w in con_res.get("warnings", []):
+            print(f"[WARN] {w}")
+        src = con_tmp
+    try:
+        return _run_cli_convert_inner(src, args)
+    finally:
+        if con_tmp and con_tmp.exists():
+            shutil.rmtree(con_tmp, ignore_errors=True)
+
+
+def _run_cli_convert_inner(src: Path, args) -> int:
     chart, meta = import_any_chart(src)
     song_id = sanitize_song_id(args.id or chart.title or src.stem)
 
@@ -650,6 +868,7 @@ def run_cli_convert(args) -> int:
                     duration_sec=chart.get_duration_ms() / 1000.0 + 3.0,
                     preview_start_ms=prev_ms,
                     explicit_stems=merged_stems if merged_stems else None,
+                    volume_db=float(getattr(args, "volume_db", 0.0) or 0.0),
                 )
             print(f"[OK] Built ATM: {info['atm']} (stems: {info['stems_used']})")
             if info["preview"]:
@@ -668,6 +887,7 @@ def main() -> int:
     parser.add_argument("--out", default=str(STUDIO_DIR / "output" / "CUSTOMS"), help="Output CUSTOMS (or ULUS10418) folder for --convert")
     parser.add_argument("--id", help="Optional song folder ID (default: derived from song title)")
     parser.add_argument("--no-audio", action="store_true", help="Skip .ATM/.AT3 audio conversion in --convert mode")
+    parser.add_argument("--volume-db", type=float, default=0.0, help="Gain adjustment in dB (-12..+12) when building .ATM")
     parser.add_argument("--host", default="127.0.0.1", help="Web server host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8765, help="Web server port (default: 8765)")
     parser.add_argument("--no-browser", action="store_true", help="Do not auto-open browser")

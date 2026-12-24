@@ -430,6 +430,8 @@ int inject_custom(int unk, int start_track) {
     load_solos(&allocator, &g_profile);
   }
 
+  load_screen_effects(&g_profile);
+
   if (g_config.patch_song_duration) {
     apply_custom_song_duration(&g_profile);
   }

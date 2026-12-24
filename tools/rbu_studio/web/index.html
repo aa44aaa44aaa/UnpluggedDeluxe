@@ -12,7 +12,7 @@
       <span class="brand-badge">RBU</span>
       <div>
         <h1>RBU Studio</h1>
-        <p class="subtitle">UnpluggedDeluxe v2.4.1-fork &bull; Importer, 4-Lane Editor &amp; PSP Packager</p>
+        <p class="subtitle">UnpluggedDeluxe v2.6.0-fork &bull; Importer, 4-Lane Editor, Phrases &amp; Screen FX</p>
       </div>
     </div>
 
@@ -41,19 +41,19 @@
     <section class="panel active" id="tab-import">
       <div class="grid-2">
         <div class="card">
-          <h2>Importar carpeta (Clone Hero / YARG / RhythmVerse / PSP)</h2>
+          <h2>Importar carpeta o paquete (Clone Hero / YARG / RhythmVerse / RB3 CON / PSP)</h2>
           <p class="muted">
-            Lee automáticamente <code>song.ini</code>, <code>notes.mid</code> o <code>notes.chart</code> (o un <code>.RBU</code> existente),
-            reduce 5 carriles a 4 carriles jugables para PSP y detecta pistas de audio o <code>.ATM</code>.
+            Lee automáticamente <code>song.ini</code>, <code>notes.mid</code>, <code>notes.chart</code>, paquetes <strong>Rock Band 3 Xbox 360 CON</strong> (<code>.rb3con</code>) o un <code>.RBU</code> existente,
+            reduce 5 carriles a 4 carriles jugables para PSP y detecta/extrae pistas de audio o <code>.ATM</code>.
           </p>
           <div class="row">
-            <input type="text" id="importPathInput" placeholder="Ej: C:\Proyectos\rockband\PSP\GAME\ULUS10418\MUSIC\ZTAKECARE" />
+            <input type="text" id="importPathInput" placeholder="Ej: C:\Songs\MiCancion o C:\Songs\song_rb3con" />
             <button class="btn btn-primary" id="btnImportPath">Importar</button>
           </div>
           <div class="dropzone" id="dropzone">
             <div class="drop-icon">&#127928;</div>
             <p><strong>Arrastra archivos aquí</strong> o haz clic para seleccionar</p>
-            <p class="muted">Soporta: <code>.mid</code>, <code>.chart</code>, <code>.rbu</code>, <code>song.ini</code>, <code>.mp3</code>, <code>.ogg</code>, <code>.wav</code>, <code>.ATM</code></p>
+            <p class="muted">Soporta: <code>.mid</code>, <code>.chart</code>, <code>.rbu</code>, <code>RB3 CON</code>, <code>song.ini</code>, <code>.flac</code>, <code>.mp3</code>, <code>.ogg</code>, <code>.wav</code>, <code>.opus</code>, <code>.m4a</code>, <code>.ATM</code></p>
             <input type="file" id="fileInput" multiple hidden />
           </div>
           <div class="status-box" id="importStatus"></div>
@@ -121,7 +121,7 @@
               <button class="btn btn-danger btn-sm stem-clear" data-slot="4" title="Quitar">&times;</button>
             </div>
           </div>
-          <input type="file" id="stemFileInput" accept=".mp3,.ogg,.wav,.flac,.m4a,.opus" hidden />
+          <input type="file" id="stemFileInput" accept=".flac,.mp3,.ogg,.wav,.m4a,.opus,audio/*" hidden />
 
           <hr class="sep" />
           <h3>Validar archivo .ATM existente</h3>
@@ -152,8 +152,18 @@
 
         <div class="seg-group" id="toolSelector">
           <button class="seg active" data-tool="note" title="Clic izq: agregar/quitar nota. Arrastrar: sustain. Clic der: borrar">Nota</button>
+          <button class="seg" data-tool="select" title="Arrastrar para seleccionar un tramo y Copiar (Ctrl+C), Pegar (Ctrl+V) o Borrar (Supr)">Seleccionar</button>
           <button class="seg" data-tool="od" title="Clic/arrastrar sobre notas para marcar frase Overdrive">Overdrive</button>
           <button class="seg" data-tool="solo" title="Arrastrar para crear zona de Solo (máx. 4 por pista)">Solo</button>
+          <button class="seg" data-tool="phrase" title="Clic izq: cortar frase (BarInfo). Clic der sobre un corte: unir frases">Frases</button>
+          <button class="seg" data-tool="tempo" title="Clic izq: añadir/editar BPM o compás (4/4, 3/4, 6/8...). Clic der: borrar marcador">Tempo/Compás</button>
+          <button class="seg" data-tool="fx" title="Arrastrar para añadir efecto de pantalla in-game (VHS, sepia, B&amp;N, etc.). Clic der: borrar">Efectos FX</button>
+          <button class="seg" data-tool="polish" title="Herramientas PSP estilo Harmonix: Humanizar, Alternar manos, Repartir repeticiones y Simplificar">Pulir PSP</button>
+        </div>
+
+        <div class="seg-group">
+          <button class="seg" id="btnUndo" title="Deshacer (Ctrl+Z)" disabled>&#8630;</button>
+          <button class="seg" id="btnRedo" title="Rehacer (Ctrl+Y)" disabled>&#8631;</button>
         </div>
 
         <label class="inline-ctrl">Snap
@@ -191,6 +201,17 @@
           <input type="checkbox" id="chkLiveRec" /> Grabar en vivo (<code>A S D F</code>)
         </label>
 
+        <div class="offset-group" title="Desfase del audio en milisegundos (+ retrasa el audio, - adelanta el audio). Se aplica en vivo y al exportar el .ATM">
+          <span class="sub-title" style="font-size:0.78rem;">Offset audio:</span>
+          <button class="btn btn-secondary btn-sm" id="btnOffM50">-50</button>
+          <button class="btn btn-secondary btn-sm" id="btnOffM10">-10</button>
+          <input type="number" id="inpAudioOffsetMs" value="0" min="-30000" max="30000" step="10" style="width:76px;padding:4px 6px;" />
+          <span style="font-size:0.76rem;color:var(--muted);">ms</span>
+          <button class="btn btn-secondary btn-sm" id="btnOffP10">+10</button>
+          <button class="btn btn-secondary btn-sm" id="btnOffP50">+50</button>
+          <button class="btn btn-primary btn-sm" id="btnAlignFirstNote" title="Pon la línea blanca donde arranca la música en la onda y haz clic para alinearla con la 1ª nota del mapa">Cabezal &rarr; 1ª nota</button>
+        </div>
+
         <span class="audio-tag" id="audioBadge">Sin audio (usando reloj interno)</span>
         <button class="btn btn-danger btn-sm" id="btnClearTrack" title="Borrar todas las notas de la pista y dificultad actual">Limpiar pista</button>
       </div>
@@ -202,8 +223,79 @@
         <div class="mixer-channels" id="mixerChannels"></div>
       </div>
 
+      <!-- Contextual sub-toolbar for Seleccionar / Frases / Tempo / Efectos / Pulir PSP -->
+      <div class="sub-toolbar" id="subToolbar">
+        <div class="sub-group" data-for="select">
+          <span class="sub-title">Selección (Copiar/Pegar):</span>
+          <button class="btn btn-secondary btn-sm" id="btnCopySel">Copiar (Ctrl+C)</button>
+          <button class="btn btn-primary btn-sm" id="btnPasteSel">Pegar en cabezal (Ctrl+V)</button>
+          <button class="btn btn-danger btn-sm" id="btnDelSel">Borrar selección (Supr)</button>
+          <span class="sub-hint" id="selStatsHint">Arrastra sobre la autopista para seleccionar un tramo</span>
+        </div>
+
+        <div class="sub-group" data-for="phrase">
+          <span class="sub-title">Frases (<code>BarInfo</code>):</span>
+          <button class="btn btn-secondary btn-sm" id="btnAutoSplitBars" title="Divide automáticamente frases mayores al umbral en esta pista">Auto-cortar &gt; <span id="lblMaxBarSec">3.2</span>s</button>
+          <input type="number" id="inpMaxBarSec" value="3.2" min="1.2" max="8.0" step="0.2" style="width:68px;padding:4px 6px;" title="Duración máxima por frase (segundos)" />
+          <button class="btn btn-secondary btn-sm" id="btnAutoSplitAll" title="Auto-cortar frases largas en las 4 pistas y 4 dificultades">En toda la canción</button>
+          <button class="btn btn-secondary btn-sm" id="btnResetBars" title="Volver a 1 frase por compás en esta pista">Resetear a compases</button>
+          <label class="inline-ctrl check" title="Al cortar o unir frases, aplicar el cambio a Easy/Med/Hard/Expert de esta pista">
+            <input type="checkbox" id="chkBarsAllDiffs" checked /> Sincronizar 4 dificultades
+          </label>
+          <span class="sub-hint" id="phraseStatsHint">Clic izq = cortar frase &bull; Clic der cerca de borde = unir</span>
+        </div>
+
+        <div class="sub-group" data-for="tempo">
+          <span class="sub-title">Tempo y Compás:</span>
+          <label class="inline-ctrl">BPM <input type="number" id="inpTempoBpm" value="120" min="30" max="320" step="0.5" style="width:76px;padding:4px 6px;" /></label>
+          <label class="inline-ctrl">Compás
+            <select id="selTsNum">
+              <option value="2">2</option><option value="3">3</option><option value="4" selected>4</option>
+              <option value="5">5</option><option value="6">6</option><option value="7">7</option>
+              <option value="9">9</option><option value="12">12</option>
+            </select>
+            <span>/</span>
+            <select id="selTsDen">
+              <option value="2">2</option><option value="4" selected>4</option><option value="8">8</option><option value="16">16</option>
+            </select>
+          </label>
+          <button class="btn btn-primary btn-sm" id="btnApplyTempoPlayhead" title="Inserta o actualiza el cambio de BPM en la posición del cabezal">Poner BPM aquí</button>
+          <button class="btn btn-secondary btn-sm" id="btnApplyTsPlayhead" title="Inserta o actualiza el cambio de métrica en la posición del cabezal">Poner Compás aquí</button>
+          <span class="sub-hint">Clic izq en el lienzo = poner BPM/Compás &bull; Clic der en regla = borrar</span>
+        </div>
+
+        <div class="sub-group" data-for="fx">
+          <span class="sub-title">Efectos de Pantalla (in-game):</span>
+          <select id="selFxType" style="width:210px;padding:4px 8px;"></select>
+          <label class="inline-ctrl check" title="Quita los filtros VHS/B&amp;N aleatorios heredados de la plantilla AQUALUNG">
+            <input type="checkbox" id="chkClearTemplateFx" checked /> Limpiar efectos plantilla
+          </label>
+          <button class="btn btn-danger btn-sm" id="btnClearFx">Borrar todos</button>
+          <span class="sub-hint" id="fxStatsHint">Arrastra para pintar efecto &bull; Clic der para borrar (máx. 8 tipos)</span>
+        </div>
+
+        <div class="sub-group" data-for="polish">
+          <span class="sub-title">Pulir PSP (estilo Harmonix):</span>
+          <button class="btn btn-primary btn-sm" id="btnPolishHumanize" title="Recorta ráfagas imposibles al nivel de The Trooper y alterna manos (Experto)">Humanizar pista</button>
+          <button class="btn btn-secondary btn-sm" id="btnPolishHumanizeAll" title="Humaniza las 4 pistas de toda la canción y alterna manos en todas las dificultades">Humanizar toda la canción</button>
+          <button class="btn btn-secondary btn-sm" id="btnPolishAlternate" title="Recolorea ráfagas &lt;=150ms para alternar mano izq/der y arregla acordes Rojo+Amarillo (sin quitar notas)">Alternar manos</button>
+          <button class="btn btn-secondary btn-sm" id="btnPolishSpread" title="Reparte rachas de 3+ notas seguidas en el mismo botón entre ambas manos">Repartir repeticiones</button>
+          <label class="inline-ctrl">Simplificar
+            <select id="selSimplifyLvl">
+              <option value="1">1 - Suave</option>
+              <option value="2" selected>2 - Moderado</option>
+              <option value="3">3 - Alto</option>
+              <option value="4">4 - Muy alto</option>
+              <option value="5">5 - Extremo</option>
+            </select>
+          </label>
+          <button class="btn btn-secondary btn-sm" id="btnPolishSimplify">Aplicar</button>
+          <span class="sub-hint" id="polishStatsHint">Listo para pulir esta pista (soporta Ctrl+Z)</span>
+        </div>
+      </div>
+
       <div class="canvas-wrap" id="canvasWrap">
-        <canvas id="highwayCanvas" width="1200" height="440"></canvas>
+        <canvas id="highwayCanvas" width="1200" height="516"></canvas>
       </div>
 
       <div class="scrollbar-wrap">
@@ -264,7 +356,7 @@
         <div class="card">
           <h2>Exportar a PSP (<code>CUSTOMS/&lt;ID&gt;/</code>)</h2>
           <p class="muted">
-            Compatible directo con <strong>UnpluggedDeluxe v2.4.1-fork</strong>: solo genera <code>.RBU</code> + <code>.ATM</code> (y opcional <code>_PREVIEW.AT3</code>), sin copiar <code>.EDAT</code> ni plantillas DLC.
+            Compatible directo con <strong>UnpluggedDeluxe v2.6.0-fork</strong>: genera solo <code>.RBU</code> (con tus frases, solos y efectos <code>RBFX</code>) + <code>.ATM</code> (y opcional <code>_PREVIEW.AT3</code>), sin copiar <code>.EDAT</code> ni plantillas DLC.
           </p>
           <label>Carpeta destino <code>CUSTOMS/</code>
             <input type="text" id="exportOutDir" placeholder="Ej: E:\PSP\GAME\ULUS10418\CUSTOMS" />
@@ -274,6 +366,10 @@
           <div class="checks-col mt-12">
             <label class="check"><input type="checkbox" id="chkBuildAudio" checked /> Generar / copiar <code>.ATM</code> (66 kbps ATRAC3)</label>
             <label class="check"><input type="checkbox" id="chkBuildPreview" checked /> Generar <code>_PREVIEW.AT3</code> (30s con fade-in/out)</label>
+            <label class="inline-ctrl mt-12">Volumen en el juego:
+              <input type="range" id="exportVolumeDb" min="-12" max="12" step="0.5" value="0" style="width:170px;" />
+              <strong id="lblExportVol">0.0 dB</strong>
+            </label>
           </div>
 
           <div class="row mt-12">

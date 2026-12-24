@@ -521,6 +521,8 @@ def build_atm_and_preview(
     preview_start_ms: int = 30000,
     extra_tool_dirs: Optional[List[Path]] = None,
     explicit_stems: Optional[Dict[int, Path]] = None,
+    volume_db: float = 0.0,
+    audio_offset_ms: int = 0,
 ) -> Dict[str, str]:
     """
     Full automated audio pipeline:
@@ -549,6 +551,11 @@ def build_atm_and_preview(
 
     # Determine actual max audio duration from ffmpeg if possible
     target_dur = max(15.0, duration_sec)
+    vol_db = max(-12.0, min(12.0, float(volume_db or 0.0)))
+    vol_prefix = f"volume={vol_db:+.1f}dB,alimiter=limit=0.98," if abs(vol_db) > 0.05 else ""
+    off_ms = max(-30000, min(30000, int(round(audio_offset_ms or 0))))
+    delay_prefix = f"adelay={off_ms}:all=1," if off_ms > 0 else ""
+    trim_args = ["-ss", f"{abs(off_ms) / 1000.0:.3f}"] if off_ms < 0 else []
 
     with tempfile.TemporaryDirectory(prefix="rbu_atm_") as td:
         tmp = Path(td)
@@ -559,16 +566,16 @@ def build_atm_and_preview(
             at3_p = tmp / TRACK_FILENAMES[slot]
             src = stems.get(slot)
 
-            if src and src.suffix.lower() == ".at3":
+            if src and src.suffix.lower() == ".at3" and not vol_prefix and off_ms == 0:
                 at3_buffers.append(src.read_bytes())
                 continue
 
             if src:
                 subprocess.run(
                     [
-                        tools["ffmpeg"], "-y", "-i", str(src),
+                        tools["ffmpeg"], "-y", *trim_args, "-i", str(src),
                         "-ac", "1", "-ar", "44100", "-sample_fmt", "s16",
-                        "-af", f"apad=whole_dur={target_dur:.2f}",
+                        "-af", f"{delay_prefix}{vol_prefix}apad=whole_dur={target_dur:.2f}",
                         "-t", f"{target_dur:.2f}",
                         str(wav_p),
                     ],
@@ -587,7 +594,7 @@ def build_atm_and_preview(
         # Build 30-second stereo preview with smooth fade-in / fade-out
         # Mix all provided stems together so the menu preview sounds like the full band!
         if out_preview is not None:
-            start_s = max(0.0, preview_start_ms / 1000.0)
+            start_s = max(0.0, (preview_start_ms - off_ms) / 1000.0)
             if start_s + 20.0 > target_dur:
                 start_s = max(0.0, target_dur * 0.25)
             prev_wav = tmp / "preview.wav"
@@ -599,7 +606,7 @@ def build_atm_and_preview(
                         [
                             tools["ffmpeg"], "-y", "-ss", f"{ss:.2f}", "-i", str(stem_list[0]),
                             "-t", "30", "-ac", "2", "-ar", "44100", "-sample_fmt", "s16",
-                            "-af", "afade=t=in:st=0:d=1.5,afade=t=out:st=28:d=2",
+                            "-af", f"{vol_prefix}afade=t=in:st=0:d=1.5,afade=t=out:st=28:d=2",
                             str(prev_wav),
                         ],
                         check=True,
@@ -612,7 +619,7 @@ def build_atm_and_preview(
                         cmd.extend(["-ss", f"{ss:.2f}", "-t", "30", "-i", str(sp)])
                     fc = (
                         f"amix=inputs={len(stem_list)}:duration=longest:dropout_transition=0:normalize=0,"
-                        f"alimiter=limit=0.95,afade=t=in:st=0:d=1.5,afade=t=out:st=28:d=2"
+                        f"{vol_prefix}alimiter=limit=0.95,afade=t=in:st=0:d=1.5,afade=t=out:st=28:d=2"
                     )
                     cmd.extend([
                         "-filter_complex", fc,

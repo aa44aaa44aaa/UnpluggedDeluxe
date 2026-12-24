@@ -18,9 +18,12 @@
 static uint32_t load_version = 0;
 static int custom_fid = -1;
 static size_t custom_file_size = 0;
+static int32_t g_diff0_file_offset = -1;
 static int g_last_gems[4] = {0, 0, 0, 0};
 static int g_last_bars[4] = {0, 0, 0, 0};
 static int g_last_solos[4] = {0, 0, 0, 0};
+static int g_last_fx_applied = 0;
+static int g_last_fx_stripped = 0;
 static float g_last_tempo_ms = 0.0f;
 static int g_last_tempo_tick = 0;
 static int g_last_tempo_us = 500000;
@@ -37,8 +40,11 @@ static uint32_t calc_track_base_pts(const GameGem *gems, uint32_t count) {
   uint32_t pts = 0;
   for (uint32_t i = 0; i < count; i++) {
     pts += 25U;
-    if (gems[i].mDurationTicks > 120) {
-      pts += (uint32_t)gems[i].mDurationTicks / 40U;
+    uint16_t dur_ticks = (gems[i].mDurationTicks > 0U && gems[i].mDurationTicks != 0x7FFFU)
+                             ? gems[i].mDurationTicks
+                             : gems[i].mDurationMsWindow;
+    if (dur_ticks >= 240U) {
+      pts += (uint32_t)dur_ticks / 40U;
     }
   }
   return pts;
@@ -72,6 +78,9 @@ int start_custom_load(char const *custom_path) {
   }
 
   // Reset per-song duration accumulators
+  g_diff0_file_offset = -1;
+  g_last_fx_applied = 0;
+  g_last_fx_stripped = 0;
   g_last_tempo_ms = 0.0f;
   g_last_tempo_tick = 0;
   g_last_tempo_us = 500000;
@@ -375,6 +384,9 @@ int set_load_difficulty(uint32_t difficulty) {
     return -1;
   }
 
+  // Record exact file offset of difficulty 0 so trailing RBFX block can be read cleanly
+  g_diff0_file_offset = (int32_t)sceIoLseek32(custom_fid, 0, SEEK_CUR);
+
   uint32_t curr_diff = 0;
   while (curr_diff < difficulty) {
     int section_size = 0;
@@ -525,6 +537,377 @@ void clear_all_solos(const GameProfile *profile) {
   }
 }
 
+/*
+ * Optional trailing RBFX screen-effects block (appended after difficulty 3 in .RBU):
+ *   u32 magic = 0x58464252 ("RBFX")
+ *   u32 flags (bit 0 = clear template screen effects)
+ *   u32 count (number of RbfxRange entries)
+ *   RbfxRange[count] = { int32 start_tick, int32 end_tick, int32 fx_id (38..52) }
+ *
+ * Patches the loaded BEATMATCH script VM event list directly in RAM (0x096E5280)
+ * in-place with zero extra heap allocation. Preserves gameplay triggers (32, 33, 35)
+ * and only touches screen-effect VM scripts (36..52).
+ */
+#define RBFX_MAGIC_LE       0x58464252U
+#define RBFX_FX_OFF         36
+#define RBFX_MAX_RANGES     128
+#define RBFX_MAX_EVENTS     256
+#define RBFX_MAX_SCRIPTS    512
+#define RBFX_MAX_SPECIAL    16
+#define BEATMATCH_RAM_BASE  0x096E5280U
+#define BEATMATCH_LIST_OFF  0x4AB0U
+
+typedef struct {
+  int32_t start_tick;
+  int32_t end_tick;
+  int32_t fx_id;
+} RbfxRange;
+
+typedef struct {
+  int32_t tick;
+  uint16_t fx_val;
+  uint16_t slot_id;
+} RbfxEvent;
+
+static int parse_vm_script_fx(uint32_t sc_ptr, uint16_t *out_size, uint8_t *out_has_fx) {
+  *out_size = 0;
+  *out_has_fx = 0;
+  if (!IS_VALID_USER_PTR(sc_ptr)) {
+    return 0;
+  }
+  const uint8_t *b = (const uint8_t *)sc_ptr;
+  uint32_t off = 0;
+  for (int step = 0; step < 300; step++) {
+    uint8_t op = b[off];
+    if (op == 0xFFU) {
+      *out_size = (uint16_t)(off + 4U);
+      return 1;
+    }
+    if (op == 0x01U) {
+      off += 4U;
+    } else if (op == 0x16U && b[off + 1U] == 0x01U) {
+      uint16_t fn_id = (uint16_t)b[off + 2U] | ((uint16_t)b[off + 3U] << 8);
+      if (fn_id >= 36U && fn_id <= 52U) {
+        *out_has_fx = 1;
+      }
+      off += 4U;
+    } else if (op == 0x16U && (b[off + 1U] == 0x02U || b[off + 1U] == 0x03U)) {
+      off += 8U;
+    } else {
+      return 0;
+    }
+  }
+  return 0;
+}
+
+int load_screen_effects(const GameProfile *profile) {
+  (void)profile;
+  g_last_fx_applied = 0;
+  g_last_fx_stripped = 0;
+
+  if (custom_fid < 0 || g_diff0_file_offset < 0) {
+    return 0;
+  }
+
+  // Seek past all 4 difficulty sections to locate optional trailing RBFX block
+  sceIoLseek32(custom_fid, g_diff0_file_offset, SEEK_SET);
+  for (int d = 0; d < 4; d++) {
+    int sec_sz = 0;
+    if (sceIoRead(custom_fid, &sec_sz, sizeof(int)) != sizeof(int) || sec_sz < 0) {
+      return 0;
+    }
+    sceIoLseek32(custom_fid, sec_sz, SEEK_CUR);
+  }
+
+  uint32_t hdr[3] = {0, 0, 0};
+  if (sceIoRead(custom_fid, hdr, sizeof(hdr)) != (int)sizeof(hdr)) {
+    return 0; // Legacy .RBU without RBFX trailer
+  }
+  if (hdr[0] != RBFX_MAGIC_LE) {
+    return 0;
+  }
+
+  const int clear_tmpl = (hdr[1] & 1U) ? 1 : 0;
+  uint32_t range_cnt = hdr[2];
+  if (range_cnt > RBFX_MAX_RANGES) {
+    range_cnt = RBFX_MAX_RANGES;
+  }
+
+  static RbfxRange ranges[RBFX_MAX_RANGES];
+  if (range_cnt > 0U) {
+    size_t rb = (size_t)range_cnt * sizeof(RbfxRange);
+    if (sceIoRead(custom_fid, ranges, rb) != (int)rb) {
+      return -1;
+    }
+  }
+
+  if (!clear_tmpl && range_cnt == 0U) {
+    return 0;
+  }
+
+  // Validate BEATMATCH event list and generic list pointers in RAM
+  const uint32_t list_ptr = *(volatile uint32_t *)(BEATMATCH_RAM_BASE + BEATMATCH_LIST_OFF);
+  const uint32_t list_cap = *(volatile uint32_t *)(BEATMATCH_RAM_BASE + BEATMATCH_LIST_OFF + 4U);
+  const uint32_t gen_ptr  = *(volatile uint32_t *)(BEATMATCH_RAM_BASE + BEATMATCH_LIST_OFF + 16U);
+  const uint32_t gen_cap  = *(volatile uint32_t *)(BEATMATCH_RAM_BASE + BEATMATCH_LIST_OFF + 20U);
+
+  if (!IS_VALID_USER_PTR(list_ptr) || list_ptr < BEATMATCH_RAM_BASE ||
+      list_cap < 16U || list_cap > 4096U ||
+      !IS_VALID_USER_PTR(gen_ptr) || gen_ptr < BEATMATCH_RAM_BASE || gen_cap != 45U) {
+    ud_log("RBFX: BEATMATCH event table not recognized (list=0x%08X cap=%u gen=0x%08X gcap=%u)",
+           (unsigned int)list_ptr, (unsigned int)list_cap,
+           (unsigned int)gen_ptr, (unsigned int)gen_cap);
+    return 0;
+  }
+
+  // Locate script pointer table header {n_scripts, arr_ptr} right after generic list
+  uint32_t n_scripts = 0;
+  uint32_t arr_ptr = 0;
+  const uint32_t scan_lo = gen_ptr + 45U * 80U;
+  const uint32_t scan_hi = scan_lo + 0x1000U;
+  for (uint32_t h = scan_lo; h < scan_hi; h += 4U) {
+    uint32_t cand_n = *(volatile uint32_t *)h;
+    uint32_t cand_arr = *(volatile uint32_t *)(h + 4U);
+    if (cand_n > 50U && cand_n < 4000U && cand_arr > h && (cand_arr - h) <= 0x40U &&
+        IS_VALID_USER_PTR(cand_arr)) {
+      n_scripts = cand_n;
+      arr_ptr = cand_arr;
+      break;
+    }
+  }
+  if (n_scripts == 0U || arr_ptr == 0U) {
+    ud_log("RBFX: Script pointer table not found after 0x%08X", (unsigned int)scan_lo);
+    return 0;
+  }
+  if (n_scripts > RBFX_MAX_SCRIPTS) {
+    n_scripts = RBFX_MAX_SCRIPTS;
+  }
+
+  static uint16_t sc_size[RBFX_MAX_SCRIPTS];
+  static uint8_t sc_is_fx[RBFX_MAX_SCRIPTS];
+  static uint8_t sc_used[RBFX_MAX_SCRIPTS];
+  memset(sc_used, 0, n_scripts);
+
+  volatile uint32_t *arr = (volatile uint32_t *)arr_ptr;
+  for (uint32_t i = 0; i < n_scripts; i++) {
+    parse_vm_script_fx(arr[i], &sc_size[i], &sc_is_fx[i]);
+  }
+
+  // Mark script IDs referenced by generic 45-entry list as used
+  for (uint32_t k = 0; k < 45U; k++) {
+    uint32_t w1 = *(volatile uint32_t *)(gen_ptr + k * 80U + 4U);
+    uint32_t sid = w1 & 0x3FFFFU;
+    if (sid < n_scripts) {
+      sc_used[sid] = 1;
+    }
+  }
+
+  // Pass 1: compact kept normal records in-place, save special records & empty/template samples
+  static uint8_t empty_rec[80];
+  static uint8_t tmpl_rec[80];
+  static uint8_t specials[RBFX_MAX_SPECIAL][80];
+  int have_empty = 0;
+  int have_tmpl = 0;
+  uint32_t bank_mask = 0;
+  uint32_t n_kept = 0;
+  uint32_t n_special = 0;
+  uint32_t n_stripped = 0;
+
+  uint8_t *list_bytes = (uint8_t *)list_ptr;
+  for (uint32_t k = 0; k < list_cap; k++) {
+    uint8_t *rec = list_bytes + k * 80U;
+    uint32_t w0 = *(uint32_t *)(rec + 0);
+    if (w0 != 1U) {
+      if (!have_empty) {
+        memcpy(empty_rec, rec, 80);
+        have_empty = 1;
+      }
+      continue;
+    }
+
+    uint32_t w1 = *(uint32_t *)(rec + 4);
+    uint32_t state = *(uint32_t *)(rec + 28);
+    uint32_t sid = w1 & 0x3FFFFU;
+
+    if (state != 5U) {
+      if (sid < n_scripts) sc_used[sid] = 1;
+      if (n_special < RBFX_MAX_SPECIAL) {
+        memcpy(specials[n_special], rec, 80);
+        n_special++;
+      }
+      continue;
+    }
+
+    if (!have_tmpl) {
+      memcpy(tmpl_rec, rec, 80);
+      bank_mask = w1 & 0xFFFC0000U;
+      have_tmpl = 1;
+    }
+
+    if (clear_tmpl && sid < n_scripts && sc_is_fx[sid]) {
+      n_stripped++;
+      continue;
+    }
+
+    if (sid < n_scripts) sc_used[sid] = 1;
+    if (n_kept != k) {
+      memcpy(list_bytes + n_kept * 80U, rec, 80);
+    }
+    n_kept++;
+  }
+
+  if (!have_empty || !have_tmpl) {
+    return 0;
+  }
+
+  // Build sorted transition events (ON at start_tick, OFF=36 at end_tick)
+  static RbfxEvent evs[RBFX_MAX_EVENTS];
+  uint32_t n_raw = 0;
+  for (uint32_t i = 0; i < range_cnt && n_raw + 2U <= RBFX_MAX_EVENTS; i++) {
+    int32_t t0 = ranges[i].start_tick;
+    int32_t t1 = ranges[i].end_tick;
+    int32_t fid = ranges[i].fx_id;
+    if (fid < 38 || fid > 52 || t1 <= t0 || t0 < 0) continue;
+    evs[n_raw].tick = t0;
+    evs[n_raw].fx_val = (uint16_t)fid;
+    evs[n_raw].slot_id = 0;
+    n_raw++;
+    evs[n_raw].tick = t1;
+    evs[n_raw].fx_val = RBFX_FX_OFF;
+    evs[n_raw].slot_id = 0;
+    n_raw++;
+  }
+
+  // Insertion sort by (tick asc, OFF before ON at equal tick)
+  for (uint32_t i = 1; i < n_raw; i++) {
+    RbfxEvent key = evs[i];
+    int j = (int)i - 1;
+    while (j >= 0 && (evs[j].tick > key.tick ||
+           (evs[j].tick == key.tick && evs[j].fx_val != RBFX_FX_OFF && key.fx_val == RBFX_FX_OFF))) {
+      evs[j + 1] = evs[j];
+      j--;
+    }
+    evs[j + 1] = key;
+  }
+
+  // Clean redundant OFF right where another FX starts at the exact same tick, & dupes
+  uint32_t n_clean = 0;
+  for (uint32_t i = 0; i < n_raw; i++) {
+    if (n_clean > 0 && evs[n_clean - 1].tick == evs[i].tick &&
+        evs[n_clean - 1].fx_val == RBFX_FX_OFF && evs[i].fx_val != RBFX_FX_OFF) {
+      n_clean--;
+    }
+    if (n_clean > 0 && evs[n_clean - 1].tick == evs[i].tick &&
+        evs[n_clean - 1].fx_val == evs[i].fx_val) {
+      continue;
+    }
+    evs[n_clean++] = evs[i];
+  }
+
+  // Collect free VM script slots (>= 12 bytes) and map each distinct fx_val -> slot
+  uint16_t free_slots[32];
+  uint32_t n_free = 0;
+  for (uint32_t i = 0; i < n_scripts && n_free < 32U; i++) {
+    if (!sc_used[i] && sc_size[i] >= 12U) {
+      free_slots[n_free++] = (uint16_t)i;
+    }
+  }
+
+  uint16_t val_to_slot[64];
+  memset(val_to_slot, 0xFF, sizeof(val_to_slot));
+  uint32_t used_free = 0;
+
+  // Always reserve first free slot for OFF (36) if any FX events exist
+  if (n_clean > 0 && used_free < n_free) {
+    uint16_t slot = free_slots[used_free++];
+    val_to_slot[RBFX_FX_OFF] = slot;
+    volatile uint32_t *sc = (volatile uint32_t *)arr[slot];
+    sc[0] = 0x00310101U;
+    sc[1] = 0x00000116U | ((uint32_t)RBFX_FX_OFF << 16);
+    sc[2] = 0x000000FFU;
+  }
+
+  uint32_t n_fx = 0;
+  for (uint32_t i = 0; i < n_clean; i++) {
+    uint16_t v = evs[i].fx_val;
+    if (v >= 64U) continue;
+    if (val_to_slot[v] == 0xFFFFU) {
+      if (used_free >= n_free) {
+        continue; // No more free VM script slots for additional distinct FX types
+      }
+      uint16_t slot = free_slots[used_free++];
+      val_to_slot[v] = slot;
+      volatile uint32_t *sc = (volatile uint32_t *)arr[slot];
+      sc[0] = 0x00310101U;
+      sc[1] = 0x00000116U | ((uint32_t)v << 16);
+      sc[2] = 0x000000FFU;
+    }
+    evs[n_fx] = evs[i];
+    evs[n_fx].slot_id = val_to_slot[v];
+    n_fx++;
+  }
+
+  // Clamp total records to list_cap
+  if (n_kept + n_special >= list_cap) {
+    n_fx = 0;
+  } else if (n_kept + n_fx + n_special > list_cap) {
+    n_fx = list_cap - n_kept - n_special;
+  }
+
+  // Backwards in-place merge of kept normal records [0..n_kept-1] and evs[0..n_fx-1]
+  int ki = (int)n_kept - 1;
+  int fi = (int)n_fx - 1;
+  int dst = (int)(n_kept + n_fx) - 1;
+  while (dst >= 0) {
+    int take_fx = 0;
+    if (ki < 0) {
+      take_fx = 1;
+    } else if (fi >= 0) {
+      float k_tick = *(float *)(list_bytes + (uint32_t)ki * 80U + 16U);
+      float f_tick = (float)evs[fi].tick;
+      if (f_tick >= k_tick) {
+        take_fx = 1;
+      }
+    }
+
+    uint8_t *out_rec = list_bytes + (uint32_t)dst * 80U;
+    if (take_fx) {
+      memcpy(out_rec, tmpl_rec, 80);
+      *(uint32_t *)(out_rec + 4) = bank_mask | (uint32_t)evs[fi].slot_id;
+      float ft = (float)evs[fi].tick;
+      *(float *)(out_rec + 16) = ft;
+      *(float *)(out_rec + 20) = ft;
+      *(uint32_t *)(out_rec + 28) = 5U;
+      fi--;
+    } else {
+      if (dst != ki) {
+        memcpy(out_rec, list_bytes + (uint32_t)ki * 80U, 80);
+      }
+      ki--;
+    }
+    dst--;
+  }
+
+  // Append preserved special records and fill remaining capacity with empty_rec
+  uint32_t total = n_kept + n_fx;
+  for (uint32_t s = 0; s < n_special && total < list_cap; s++) {
+    memcpy(list_bytes + total * 80U, specials[s], 80);
+    total++;
+  }
+  for (uint32_t k = total; k < list_cap; k++) {
+    memcpy(list_bytes + k * 80U, empty_rec, 80);
+  }
+
+  sceKernelDcacheWritebackAll();
+
+  g_last_fx_stripped = (int)n_stripped;
+  g_last_fx_applied = (int)n_fx;
+  ud_log("  Patched BEATMATCH FX in RAM: stripped=%u injected=%u (distinct=%u/%u slots)",
+         (unsigned int)n_stripped, (unsigned int)n_fx,
+         (unsigned int)used_free, (unsigned int)n_free);
+  return 0;
+}
+
 float apply_custom_song_duration(const GameProfile *profile) {
   float beat_end_ms = g_last_tempo_ms;
   if (g_last_beat_tick > g_last_tempo_tick && g_last_tempo_us > 0) {
@@ -612,11 +995,12 @@ void apply_custom_star_thresholds(const GameProfile *profile) {
 }
 
 void log_last_chart_stats(void) {
-  ud_log("  Chart stats: v%u gems=[%d,%d,%d,%d] bars=[%d,%d,%d,%d] solos=[%d,%d,%d,%d]",
+  ud_log("  Chart stats: v%u gems=[%d,%d,%d,%d] bars=[%d,%d,%d,%d] solos=[%d,%d,%d,%d] fx=[-%d/+%d]",
          (unsigned int)load_version,
          g_last_gems[0], g_last_gems[1], g_last_gems[2], g_last_gems[3],
          g_last_bars[0], g_last_bars[1], g_last_bars[2], g_last_bars[3],
-         g_last_solos[0], g_last_solos[1], g_last_solos[2], g_last_solos[3]);
+         g_last_solos[0], g_last_solos[1], g_last_solos[2], g_last_solos[3],
+         g_last_fx_stripped, g_last_fx_applied);
 }
 
 int end_custom_load(void) {

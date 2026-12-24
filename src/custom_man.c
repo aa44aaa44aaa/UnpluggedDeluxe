@@ -59,24 +59,63 @@ static void derive_customs_dir(const char *dlc_dir, char *out_dir, size_t out_si
   out_dir[0] = '\0';
 }
 
-static void make_internal_id(const char *folder_name, char *out_id, size_t out_size) {
-  if (!out_id || out_size < 4) return;
-  size_t pos = 0;
-  if (!folder_name || folder_name[0] == '\0') {
-    out_id[0] = '\0';
-    return;
-  }
-  // Ensure every custom internal ID starts with 'z' so it never collides with official songs
-  if (tolower((unsigned char)folder_name[0]) != 'z') {
-    out_id[pos++] = 'z';
-  }
-  for (size_t i = 0; folder_name[i] != '\0' && pos < out_size - 1; i++) {
-    unsigned char c = (unsigned char)folder_name[i];
-    if (isalnum(c) || c == '_') {
-      out_id[pos++] = (char)tolower(c);
+static uint16_t fnv1a_16_ci(const char *s) {
+  uint32_t h = 2166136261U;
+  if (s) {
+    for (size_t i = 0; s[i] != '\0'; i++) {
+      h ^= (uint32_t)(unsigned char)tolower((unsigned char)s[i]);
+      h *= 16777619U;
     }
   }
-  out_id[pos] = '\0';
+  return (uint16_t)((h >> 16) ^ (h & 0xFFFFU));
+}
+
+/*
+ * Build a compact virtual internal ID (strictly <= 18 lowercase alphanumeric chars,
+ * shorter than stock 19-char YOURENOROCKNROLLFUN).
+ * RBU builds "ms0:/PSP/GAME/ULUS10418/MUSIC/%s/%s_PREVIEW.AT3" in a fixed stack
+ * buffer (~90 B); IDs >= 25 chars overflow that buffer and crash Quickplay/ATM load!
+ * Our VFS maps the short virtual ID transparently to the real folder on disk.
+ */
+#define MAX_GAME_INTERNAL_ID 18U
+
+static void make_internal_id(const char *folder_name, char *out_id, size_t out_size) {
+  if (!out_id || out_size < 8) return;
+  out_id[0] = '\0';
+  if (!folder_name || folder_name[0] == '\0') {
+    return;
+  }
+
+  char full[MAX_CUSTOM_LEN];
+  size_t pos = 0;
+  // Ensure every custom internal ID starts with 'z' so it never collides with official songs
+  if (tolower((unsigned char)folder_name[0]) != 'z') {
+    full[pos++] = 'z';
+  }
+  for (size_t i = 0; folder_name[i] != '\0' && pos < sizeof(full) - 1; i++) {
+    unsigned char c = (unsigned char)folder_name[i];
+    if (isalnum(c)) {
+      full[pos++] = (char)tolower(c);
+    }
+  }
+  full[pos] = '\0';
+
+  size_t cap = (out_size - 1 < MAX_GAME_INTERNAL_ID) ? (out_size - 1) : MAX_GAME_INTERNAL_ID;
+  if (pos <= cap) {
+    memcpy(out_id, full, pos + 1);
+    return;
+  }
+
+  // Long folder name: keep first (cap - 4) alnum chars + 4 hex hash chars (always <= 18 chars)
+  static const char HEX[] = "0123456789abcdef";
+  uint16_t h16 = fnv1a_16_ci(folder_name);
+  size_t prefix = (cap > 4) ? (cap - 4) : 0;
+  memcpy(out_id, full, prefix);
+  out_id[prefix + 0] = HEX[(h16 >> 12) & 0xFU];
+  out_id[prefix + 1] = HEX[(h16 >> 8) & 0xFU];
+  out_id[prefix + 2] = HEX[(h16 >> 4) & 0xFU];
+  out_id[prefix + 3] = HEX[h16 & 0xFU];
+  out_id[prefix + 4] = '\0';
 }
 
 static void scan_custom_entry(CustomManager *custom_man, const char *base_dir,

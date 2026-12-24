@@ -20,7 +20,7 @@ void config_set_defaults(UDConfig *cfg) {
   cfg->custom_icon = 1;
   cfg->custom_tag_mode = 0;
   strcpy(cfg->custom_tag, "[CUSTOM]");
-  cfg->heap_size_kb = 512;
+  cfg->heap_size_kb = 320;
   cfg->lazy_heap = 0; // auto: pre-allocate if >=28MB free, otherwise allocate lazily on song load
 }
 

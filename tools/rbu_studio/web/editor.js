@@ -39,8 +39,14 @@
     isolateActive: false,
     pendingStemSlot: 0,
     audioDurSec: 0,
+    audioOffsetMs: 0,
     dragAction: null,
     lastMetroBeat: -1,
+    effectsCatalog: [],
+    undoStack: [],
+    redoStack: [],
+    selection: null,       // { startTick, endTick }
+    clipboard: null,       // [{ relTick, duration_ticks, lane, overdrive }]
   };
 
   let audioCtx = null;
@@ -90,9 +96,193 @@
     return state.chart.difficulties[state.diff].solos[state.track];
   }
 
+  function getActiveBars() {
+    return state.chart.difficulties[state.diff].bars[state.track] || [];
+  }
+
+  function getEffects() {
+    if (!state.chart.effects) state.chart.effects = [];
+    return state.chart.effects;
+  }
+
+  function fxById(id) {
+    return state.effectsCatalog.find((e) => e.id === id) || { id, name: `FX ${id}`, color: "#38bdf8" };
+  }
+
+  function popcount4(mask) {
+    let n = 0, m = mask & 0xF;
+    while (m) { n += m & 1; m >>= 1; }
+    return n;
+  }
+
+  // --- Undo / Redo History ---
+  function cloneChart(c) {
+    return JSON.parse(JSON.stringify(c));
+  }
+
+  function updateUndoButtons() {
+    const u = document.getElementById("btnUndo");
+    const r = document.getElementById("btnRedo");
+    if (u) u.disabled = state.undoStack.length === 0;
+    if (r) r.disabled = state.redoStack.length === 0;
+  }
+
+  function pushUndo() {
+    if (!state.chart) return;
+    state.undoStack.push(cloneChart(state.chart));
+    if (state.undoStack.length > 50) state.undoStack.shift();
+    state.redoStack = [];
+    updateUndoButtons();
+  }
+
+  function doUndo() {
+    if (!state.undoStack.length) return;
+    state.redoStack.push(cloneChart(state.chart));
+    state.chart = state.undoStack.pop();
+    updateUndoButtons();
+    refreshHeaderAndCounts();
+    draw();
+  }
+
+  function doRedo() {
+    if (!state.redoStack.length) return;
+    state.undoStack.push(cloneChart(state.chart));
+    state.chart = state.redoStack.pop();
+    updateUndoButtons();
+    refreshHeaderAndCounts();
+    draw();
+  }
+
+  function copySelection() {
+    if (!state.selection || !state.chart) return 0;
+    const { startTick, endTick } = state.selection;
+    const picked = getActiveGems().filter((g) => g.tick >= startTick && g.tick <= endTick);
+    if (!picked.length) return 0;
+    state.clipboard = picked.map((g) => ({
+      relTick: g.tick - startTick,
+      duration_ticks: g.duration_ticks || 58,
+      lane: g.lane,
+      overdrive: g.overdrive || 0,
+    }));
+    updateSubHints();
+    return state.clipboard.length;
+  }
+
+  function pasteClipboard() {
+    if (!state.clipboard || !state.clipboard.length || !state.chart) return 0;
+    pushUndo();
+    const baseTick = snapTick(secToTick(state.playSec));
+    const gems = getActiveGems();
+    for (const item of state.clipboard) {
+      const tk = baseTick + item.relTick;
+      const ms = tickToSec(tk) * 1000.0;
+      const durMs = Math.max(1, Math.round((tickToSec(tk + item.duration_ticks) - tickToSec(tk)) * 1000.0));
+      const existing = gems.find((g) => Math.abs(g.tick - tk) <= 10);
+      if (existing) {
+        existing.lane = item.lane;
+        existing.duration_ticks = item.duration_ticks;
+        existing.duration_ms = durMs;
+        existing.overdrive = item.overdrive;
+      } else {
+        gems.push({ ms, tick: tk, duration_ms: durMs, duration_ticks: item.duration_ticks, lane: item.lane, overdrive: item.overdrive });
+      }
+    }
+    gems.sort((a, b) => a.tick - b.tick);
+    refreshHeaderAndCounts();
+    draw();
+    return state.clipboard.length;
+  }
+
+  function deleteSelection() {
+    if (!state.selection || !state.chart) return 0;
+    const { startTick, endTick } = state.selection;
+    const gems = getActiveGems();
+    const before = gems.length;
+    const kept = gems.filter((g) => g.tick < startTick || g.tick > endTick);
+    if (kept.length === before) return 0;
+    pushUndo();
+    state.chart.difficulties[state.diff].gems[state.track] = kept;
+    refreshHeaderAndCounts();
+    draw();
+    return before - kept.length;
+  }
+
+  function countSoloButtons(s) {
+    const endT = s.tick + s.tick_duration;
+    let btns = 0;
+    for (const g of getActiveGems()) {
+      if (g.tick >= s.tick && g.tick <= endT) btns += popcount4(g.lane);
+    }
+    return btns;
+  }
+
+  async function syncChartWithServer() {
+    try {
+      const res = await api("/api/save-chart", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chart: state.chart, song_id: state.songId }),
+      });
+      state.chart = res.chart;
+      refreshHeaderAndCounts();
+      draw();
+    } catch (err) {
+      console.error("Sync failed:", err);
+    }
+  }
+
+  function updateSubToolbar() {
+    const bar = document.getElementById("subToolbar");
+    const groups = bar.querySelectorAll(".sub-group");
+    let anyActive = false;
+    groups.forEach((g) => {
+      const match = g.dataset.for === state.tool;
+      g.classList.toggle("active", match);
+      if (match) anyActive = true;
+    });
+    bar.classList.toggle("visible", anyActive);
+    updateSubHints();
+  }
+
+  function updateSubHints() {
+    if (!state.chart) return;
+    const bars = getActiveBars();
+    const maxSec = parseFloat(document.getElementById("inpMaxBarSec")?.value) || 3.2;
+    const longCnt = bars.filter((b) => (b.end_ms - b.start_ms) > maxSec * 1000).length;
+    const isCustom = !!(state.chart.difficulties[state.diff].custom_bars || [])[state.track];
+    const ph = document.getElementById("phraseStatsHint");
+    if (ph) {
+      ph.textContent = `${bars.length} frases${longCnt ? ` (${longCnt} >${maxSec.toFixed(1)}s)` : ""} • ${isCustom ? "Editado" : "Auto (compases)"} • Clic izq: cortar | Clic der: unir`;
+    }
+    const fxs = getEffects();
+    const uniq = new Set(fxs.map((e) => e.fx_id)).size;
+    const fh = document.getElementById("fxStatsHint");
+    if (fh) {
+      fh.textContent = `${fxs.length} efectos • ${uniq}/8 tipos distintos (plantilla AQUALUNG) • Arrastra para pintar | Clic der: borrar`;
+    }
+    const chkClear = document.getElementById("chkClearTemplateFx");
+    if (chkClear) {
+      chkClear.checked = state.chart.clear_template_fx !== false;
+    }
+    const sh = document.getElementById("selStatsHint");
+    if (sh) {
+      if (state.selection) {
+        const cnt = getActiveGems().filter(
+          (g) => g.tick >= state.selection.startTick && g.tick <= state.selection.endTick
+        ).length;
+        const clipTxt = state.clipboard ? ` • Portapapeles: ${state.clipboard.length} notas` : "";
+        sh.textContent = `Seleccionadas: ${cnt} notas${clipTxt}`;
+      } else {
+        const clipTxt = state.clipboard ? `Portapapeles listo (${state.clipboard.length} notas) • ` : "";
+        sh.textContent = `${clipTxt}Arrastra sobre la autopista para seleccionar un tramo`;
+      }
+    }
+  }
+
   function getSongDurationSec() {
     const chartDur = (state.chart?.duration_ms || 120000) / 1000.0;
-    return Math.max(chartDur, state.audioDurSec || 0, 30);
+    const audDur = (state.audioDurSec || 0) + Math.max(0, (state.audioOffsetMs || 0) / 1000.0);
+    return Math.max(chartDur, audDur, 30);
   }
 
   function playBeep(accent = false) {
@@ -299,6 +489,7 @@
     for (let i = 0; i < 5; i++) {
       document.getElementById(`tier${i}`).value = String((state.chart.track_diffs || [2, 2, 2, 2, 2])[i] ?? 2);
     }
+    updateSubHints();
     updateScrollRange();
   }
 
@@ -339,14 +530,21 @@
 
   // --- Canvas Rendering ---
   const LEFT_MARGIN = 76;
-  const TOP_RULER = 34;
-  const LANE_H = 88;
-  const BOTTOM_SOLO = 44;
+  const TOP_RULER = 38;
+  const PHRASE_Y = TOP_RULER;
+  const PHRASE_H = 26;
+  const LANES_TOP = PHRASE_Y + PHRASE_H; // 64
+  const LANE_H = 88;                     // 64..416
+  const SOLO_Y = LANES_TOP + LANE_H * 4 + 4; // 420
+  const SOLO_H = 38;                     // 420..458
+  const FX_Y = SOLO_Y + SOLO_H + 4;      // 462
+  const FX_H = 44;                       // 462..506
+  const CANVAS_H = 516;
 
   function resizeCanvas() {
     const dpr = window.devicePixelRatio || 1;
     const w = canvas.parentElement.clientWidth;
-    const h = 440;
+    const h = CANVAS_H;
     if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
       canvas.width = Math.floor(w * dpr);
       canvas.height = Math.floor(h * dpr);
@@ -374,7 +572,7 @@
 
     // 1. Lane backgrounds
     for (let l = 0; l < 4; l++) {
-      const y = TOP_RULER + l * LANE_H;
+      const y = LANES_TOP + l * LANE_H;
       ctx.fillStyle = l % 2 === 0 ? "#111622" : "#0e131d";
       ctx.fillRect(LEFT_MARGIN, y, w - LEFT_MARGIN, LANE_H);
       ctx.strokeStyle = "#1f2738";
@@ -390,14 +588,15 @@
       : (state.stemWaveforms[4] ? 4 : Object.keys(state.stemWaveforms).map(Number)[0]);
     const activeWave = activeWaveSlot !== undefined ? state.stemWaveforms[activeWaveSlot] : null;
     if (activeWave) {
-      const midY = TOP_RULER + LANE_H * 2;
+      const midY = LANES_TOP + LANE_H * 2;
       const amp = LANE_H * 1.75;
+      const offSec = (state.audioOffsetMs || 0) / 1000.0;
       ctx.fillStyle = STEM_WAVE_COLORS[activeWaveSlot] || "rgba(96, 165, 250, 0.16)";
       const pps = 50;
-      const i0 = Math.max(0, Math.floor(visStartSec * pps));
-      const i1 = Math.min(activeWave.length - 1, Math.ceil(visEndSec * pps));
+      const i0 = Math.max(0, Math.floor((visStartSec - offSec) * pps));
+      const i1 = Math.min(activeWave.length - 1, Math.ceil((visEndSec - offSec) * pps));
       for (let i = i0; i <= i1; i++) {
-        const x = secToX(i / pps);
+        const x = secToX(i / pps + offSec);
         if (x < LEFT_MARGIN || x > w) continue;
         const barH = activeWave[i] * amp;
         ctx.fillRect(x, midY - barH, Math.max(1.5, state.pxPerSec / pps), barH * 2);
@@ -418,38 +617,139 @@
       if (x < LEFT_MARGIN) continue;
 
       if (b.level === 1) {
-        ctx.strokeStyle = "rgba(148, 163, 184, 0.42)";
-        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = "rgba(148, 163, 184, 0.40)";
+        ctx.lineWidth = 1.3;
         ctx.beginPath();
         ctx.moveTo(x, TOP_RULER - 14);
-        ctx.lineTo(x, TOP_RULER + LANE_H * 4);
+        ctx.lineTo(x, LANES_TOP + LANE_H * 4);
         ctx.stroke();
         ctx.fillStyle = "#94a3b8";
-        ctx.fillText(`M${measureNum}`, x + 4, 22);
+        ctx.fillText(`M${measureNum}`, x + 3, 14);
       } else {
-        ctx.strokeStyle = "rgba(148, 163, 184, 0.13)";
+        ctx.strokeStyle = "rgba(148, 163, 184, 0.12)";
         ctx.lineWidth = 1;
         ctx.beginPath();
-        ctx.moveTo(x, TOP_RULER);
-        ctx.lineTo(x, TOP_RULER + LANE_H * 4);
+        ctx.moveTo(x, LANES_TOP);
+        ctx.lineTo(x, LANES_TOP + LANE_H * 4);
         ctx.stroke();
       }
     }
 
-    // 4. Solo zones (bottom strip + translucent highlight)
-    const soloY = TOP_RULER + LANE_H * 4 + 4;
+    // 3b. Tempo & TimeSig badges on TOP_RULER
+    const tempos = state.chart.tempos || [];
+    for (const tp of tempos) {
+      const s = tp.ms / 1000.0;
+      if (s < visStartSec || s > visEndSec) continue;
+      const x = secToX(s);
+      if (x < LEFT_MARGIN) continue;
+      const bpmTxt = `${Math.round((tp.bpm || (60000000 / tp.tempo_us)) * 10) / 10}`;
+      ctx.fillStyle = "rgba(245, 158, 11, 0.25)";
+      ctx.fillRect(x + 1, 18, 42, 16);
+      ctx.fillStyle = "#fbbf24";
+      ctx.fillText(`${bpmTxt}`, x + 4, 30);
+    }
+    const measures = state.chart.measures || [];
+    for (const mc of measures) {
+      const s = tickToSec(mc.tick);
+      if (s < visStartSec || s > visEndSec) continue;
+      const x = secToX(s);
+      if (x < LEFT_MARGIN) continue;
+      const tsTxt = `${mc.numerator}/${mc.denominator}`;
+      ctx.fillStyle = "rgba(6, 182, 212, 0.28)";
+      ctx.fillRect(x + 45, 18, 28, 16);
+      ctx.fillStyle = "#22d3ee";
+      ctx.fillText(tsTxt, x + 48, 30);
+    }
+
+    // 3c. Phrase / BarInfo strip (PHRASE_Y..LANES_TOP)
+    ctx.fillStyle = "#101724";
+    ctx.fillRect(LEFT_MARGIN, PHRASE_Y, w - LEFT_MARGIN, PHRASE_H);
+    const bars = getActiveBars();
+    const maxBarSec = parseFloat(document.getElementById("inpMaxBarSec")?.value) || 3.2;
+    const isCustomBars = !!(state.chart.difficulties[state.diff].custom_bars || [])[state.track];
+    for (let bi = 0; bi < bars.length; bi++) {
+      const b = bars[bi];
+      const s0 = b.start_ms / 1000.0;
+      const s1 = b.end_ms / 1000.0;
+      if (s1 < visStartSec || s0 > visEndSec) continue;
+      const x0 = Math.max(LEFT_MARGIN, secToX(s0));
+      const x1 = Math.min(w, secToX(s1));
+      if (x1 <= x0 + 1) continue;
+      const durSec = (b.end_ms - b.start_ms) / 1000.0;
+      const ng = Math.max(0, (b.end_gem_id || 0) - (b.start_gem_id || 0));
+      const isLong = durSec > maxBarSec;
+
+      ctx.fillStyle = isLong
+        ? "rgba(239, 68, 68, 0.30)"
+        : (bi % 2 === 0 ? "rgba(56, 189, 248, 0.16)" : "rgba(56, 189, 248, 0.08)");
+      ctx.fillRect(x0 + 1, PHRASE_Y + 2, Math.max(1, x1 - x0 - 2), PHRASE_H - 4);
+
+      // Phrase boundary vertical marker
+      const bx0 = secToX(s0);
+      if (bx0 >= LEFT_MARGIN && bx0 <= w) {
+        ctx.strokeStyle = isLong ? "#f87171" : (isCustomBars ? "#22d3ee" : "rgba(56, 189, 248, 0.55)");
+        ctx.lineWidth = state.tool === "phrase" ? 1.8 : 1.0;
+        ctx.beginPath();
+        ctx.moveTo(bx0, PHRASE_Y);
+        ctx.lineTo(bx0, PHRASE_Y + PHRASE_H);
+        ctx.stroke();
+
+        if (state.tool === "phrase" || isCustomBars) {
+          ctx.save();
+          ctx.setLineDash([4, 4]);
+          ctx.strokeStyle = isLong ? "rgba(248, 113, 113, 0.5)" : "rgba(34, 211, 238, 0.38)";
+          ctx.beginPath();
+          ctx.moveTo(bx0, LANES_TOP);
+          ctx.lineTo(bx0, LANES_TOP + LANE_H * 4);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      if (x1 - x0 >= 38) {
+        ctx.fillStyle = isLong ? "#fca5a5" : "#bae6fd";
+        ctx.fillText(`${durSec.toFixed(1)}s (${ng})`, x0 + 4, PHRASE_Y + 17);
+      }
+    }
+
+    // 4. Solo zones (SOLO_Y strip + translucent highlight)
     ctx.fillStyle = "#121521";
-    ctx.fillRect(LEFT_MARGIN, soloY, w - LEFT_MARGIN, BOTTOM_SOLO - 6);
+    ctx.fillRect(LEFT_MARGIN, SOLO_Y, w - LEFT_MARGIN, SOLO_H);
     for (const s of getActiveSolos()) {
       const x0 = secToX(s.ms / 1000.0);
       const x1 = secToX((s.ms + s.ms_duration) / 1000.0);
       if (x1 < LEFT_MARGIN || x0 > w) continue;
-      ctx.fillStyle = "rgba(168, 85, 247, 0.16)";
-      ctx.fillRect(Math.max(LEFT_MARGIN, x0), TOP_RULER, x1 - Math.max(LEFT_MARGIN, x0), LANE_H * 4);
+      const sx0 = Math.max(LEFT_MARGIN, x0);
+      const sw = Math.max(4, x1 - sx0);
+      ctx.fillStyle = "rgba(168, 85, 247, 0.14)";
+      ctx.fillRect(sx0, LANES_TOP, sw, LANE_H * 4);
       ctx.fillStyle = "#9333ea";
-      ctx.fillRect(Math.max(LEFT_MARGIN, x0), soloY + 4, Math.max(4, x1 - Math.max(LEFT_MARGIN, x0)), 22);
+      ctx.fillRect(sx0, SOLO_Y + 6, sw, SOLO_H - 12);
       ctx.fillStyle = "#fff";
-      ctx.fillText("SOLO", Math.max(LEFT_MARGIN, x0) + 6, soloY + 19);
+      const btns = countSoloButtons(s);
+      ctx.fillText(`SOLO (${btns}b)`, sx0 + 6, SOLO_Y + 23);
+    }
+
+    // 4b. Screen Effects strip (FX_Y)
+    ctx.fillStyle = "#10141f";
+    ctx.fillRect(LEFT_MARGIN, FX_Y, w - LEFT_MARGIN, FX_H);
+    for (const ef of getEffects()) {
+      const x0 = secToX(tickToSec(ef.start_tick));
+      const x1 = secToX(tickToSec(ef.end_tick));
+      if (x1 < LEFT_MARGIN || x0 > w) continue;
+      const info = fxById(ef.fx_id);
+      const ex0 = Math.max(LEFT_MARGIN, x0);
+      const ew = Math.max(4, x1 - ex0);
+      ctx.fillStyle = info.color + "22";
+      ctx.fillRect(ex0, LANES_TOP, ew, LANE_H * 4);
+      ctx.fillStyle = info.color;
+      ctx.fillRect(ex0, FX_Y + 6, ew, FX_H - 12);
+      ctx.fillStyle = "#0b0e14";
+      ctx.font = "bold 11px sans-serif";
+      if (ew > 28) {
+        ctx.fillText(info.name, ex0 + 6, FX_Y + 26, Math.max(20, ew - 10));
+      }
+      ctx.font = "11px ui-monospace, monospace";
     }
 
     // 5. Gems & Sustains
@@ -463,10 +763,10 @@
 
       for (let l = 0; l < 4; l++) {
         if (!(g.lane & LANE_BITS[l])) continue;
-        const cy = TOP_RULER + l * LANE_H + LANE_H / 2;
+        const cy = LANES_TOP + l * LANE_H + LANE_H / 2;
 
         // Sustain tail
-        if (g.duration_ticks > 160 && x1 > x0 + 8) {
+        if (g.duration_ticks >= 240 && x1 > x0 + 8) {
           ctx.fillStyle = g.overdrive > 0 ? "rgba(250, 204, 21, 0.55)" : LANE_COLORS[l] + "88";
           ctx.fillRect(x0, cy - 7, x1 - x0, 14);
         }
@@ -482,14 +782,39 @@
       }
     }
 
-    // 6. Drag preview (Solo / OD)
-    if (state.dragAction && state.dragAction.type === "solo") {
+    // 6. Active Selection & Drag preview (Select / Solo / OD / FX)
+    if (state.selection) {
+      const sx0 = secToX(tickToSec(state.selection.startTick));
+      const sx1 = secToX(tickToSec(state.selection.endTick));
+      if (sx1 >= LEFT_MARGIN && sx0 <= w) {
+        const x0 = Math.max(LEFT_MARGIN, sx0);
+        const x1 = Math.min(w, sx1);
+        ctx.fillStyle = "rgba(56, 189, 248, 0.18)";
+        ctx.fillRect(x0, LANES_TOP, Math.max(2, x1 - x0), LANE_H * 4);
+        ctx.strokeStyle = "#38bdf8";
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(x0, LANES_TOP, Math.max(2, x1 - x0), LANE_H * 4);
+      }
+    }
+    if (state.dragAction && (state.dragAction.type === "solo" || state.dragAction.type === "fx" || state.dragAction.type === "od" || state.dragAction.type === "select")) {
       const a = Math.min(state.dragAction.startTick, state.dragAction.curTick);
       const b = Math.max(state.dragAction.startTick, state.dragAction.curTick);
       const x0 = secToX(tickToSec(a));
       const x1 = secToX(tickToSec(b));
-      ctx.fillStyle = "rgba(192, 132, 252, 0.35)";
-      ctx.fillRect(x0, TOP_RULER, x1 - x0, LANE_H * 4 + BOTTOM_SOLO);
+      if (state.dragAction.type === "solo") {
+        ctx.fillStyle = "rgba(192, 132, 252, 0.35)";
+        ctx.fillRect(x0, LANES_TOP, x1 - x0, LANE_H * 4 + SOLO_H + 4);
+      } else if (state.dragAction.type === "fx") {
+        const fxId = parseInt(document.getElementById("selFxType").value, 10) || 42;
+        ctx.fillStyle = fxById(fxId).color + "55";
+        ctx.fillRect(x0, LANES_TOP, x1 - x0, FX_Y + FX_H - LANES_TOP);
+      } else if (state.dragAction.type === "select") {
+        ctx.fillStyle = "rgba(56, 189, 248, 0.25)";
+        ctx.fillRect(x0, LANES_TOP, x1 - x0, LANE_H * 4);
+      } else {
+        ctx.fillStyle = "rgba(250, 204, 21, 0.25)";
+        ctx.fillRect(x0, LANES_TOP, x1 - x0, LANE_H * 4);
+      }
     }
 
     // 7. Playhead
@@ -512,16 +837,24 @@
     ctx.lineTo(LEFT_MARGIN, h);
     ctx.stroke();
 
+    ctx.font = "bold 10px sans-serif";
+    ctx.fillStyle = "#fbbf24";
+    ctx.fillText("BPM / TS", 10, 26);
+    ctx.fillStyle = "#38bdf8";
+    ctx.fillText("FRASES", 10, PHRASE_Y + 17);
+
     ctx.font = "bold 11px sans-serif";
     for (let l = 0; l < 4; l++) {
-      const y = TOP_RULER + l * LANE_H;
+      const y = LANES_TOP + l * LANE_H;
       ctx.fillStyle = LANE_COLORS[l];
       ctx.fillRect(0, y + 2, 5, LANE_H - 4);
       ctx.fillStyle = "#e8edf7";
       ctx.fillText(LANE_LABELS[l], 12, y + LANE_H / 2 + 4);
     }
     ctx.fillStyle = "#c084fc";
-    ctx.fillText("SOLOS", 12, soloY + 19);
+    ctx.fillText(`SOLOS ${getActiveSolos().length}/4`, 8, SOLO_Y + 23);
+    ctx.fillStyle = "#22d3ee";
+    ctx.fillText("EFECTOS", 8, FX_Y + 26);
 
     document.getElementById("timecode").textContent =
       `${fmtTime(state.playSec)} / ${fmtTime(getSongDurationSec())}`;
@@ -546,9 +879,11 @@
     state.playStartCtxTime = startAt;
     state.playStartOffsetSec = offsetSec;
 
+    const offSec = (state.audioOffsetMs || 0) / 1000.0;
+    const audioPos = offsetSec - offSec;
     for (const s of slots) {
       const buf = state.stemBuffers[s];
-      if (!buf || offsetSec >= buf.duration) continue;
+      if (!buf || audioPos >= buf.duration) continue;
       const src = ac.createBufferSource();
       const gain = ac.createGain();
       src.buffer = buf;
@@ -556,7 +891,12 @@
       gain.gain.value = effectiveStemGain(s);
       src.connect(gain);
       gain.connect(ac.destination);
-      src.start(startAt, Math.max(0, offsetSec));
+      if (audioPos >= 0) {
+        src.start(startAt, audioPos);
+      } else {
+        // Positive audio offset: wait silently until timeline reaches offSec
+        src.start(startAt + (-audioPos) / speed, 0);
+      }
       state.stemSources[s] = src;
       state.stemGains[s] = gain;
     }
@@ -634,12 +974,14 @@
     if (idx >= 0) {
       const g = gems[idx];
       if (g.lane & bit) {
+        pushUndo();
         g.lane &= ~bit;
         if (g.lane === 0) gems.splice(idx, 1);
         refreshHeaderAndCounts();
         draw();
         return null;
       } else if (!deleteOnly) {
+        pushUndo();
         g.lane |= bit;
         refreshHeaderAndCounts();
         draw();
@@ -649,8 +991,9 @@
     }
 
     if (deleteOnly) return null;
+    pushUndo();
     const ms = tickToSec(tick) * 1000.0;
-    const newGem = { ms, tick, duration_ms: 60, duration_ticks: 60, lane: bit, overdrive: 0 };
+    const newGem = { ms, tick, duration_ms: 60, duration_ticks: 58, lane: bit, overdrive: 0 };
     gems.push(newGem);
     gems.sort((a, b) => a.tick - b.tick);
     refreshHeaderAndCounts();
@@ -663,6 +1006,7 @@
     const hi = Math.max(tickA, tickB);
     const gems = getActiveGems().filter((g) => g.tick >= lo && g.tick <= hi);
     if (!gems.length) return;
+    pushUndo();
     const turnOff = gems.every((g) => g.overdrive > 0);
     if (turnOff) {
       gems.forEach((g) => (g.overdrive = 0));
@@ -670,6 +1014,136 @@
       gems.forEach((g, i) => (g.overdrive = i === gems.length - 1 ? 2 : 1));
     }
     draw();
+  }
+
+  // --- Phrase (BarInfo), Tempo/TimeSig & Screen Effects Editing ---
+  function splitPhraseAtTick(cutTick) {
+    const syncAll = document.getElementById("chkBarsAllDiffs")?.checked;
+    const diffs = syncAll ? [0, 1, 2, 3] : [state.diff];
+    pushUndo();
+    let changed = false;
+    for (const d of diffs) {
+      const dc = state.chart.difficulties[d];
+      const bars = dc.bars[state.track] || [];
+      for (let i = 0; i < bars.length; i++) {
+        const b = bars[i];
+        const st = b.start_tick !== undefined ? b.start_tick : secToTick(b.start_ms / 1000.0);
+        const et = b.end_tick !== undefined ? b.end_tick : secToTick(b.end_ms / 1000.0);
+        if (cutTick > st + 120 && cutTick < et - 120) {
+          const cutMs = tickToSec(cutTick) * 1000.0;
+          bars.splice(
+            i,
+            1,
+            { start_gem_id: 0, end_gem_id: 0, start_ms: b.start_ms, end_ms: cutMs, start_tick: st, end_tick: cutTick },
+            { start_gem_id: 0, end_gem_id: 0, start_ms: cutMs, end_ms: b.end_ms, start_tick: cutTick, end_tick: et }
+          );
+          if (!dc.custom_bars) dc.custom_bars = [false, false, false, false];
+          dc.custom_bars[state.track] = true;
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (changed) syncChartWithServer();
+  }
+
+  function mergePhraseNearX(clickX) {
+    const bars = getActiveBars();
+    if (bars.length < 2) return;
+    let bestIdx = -1;
+    let bestDist = 18;
+    for (let i = 1; i < bars.length; i++) {
+      const bx = secToX(bars[i].start_ms / 1000.0);
+      const dist = Math.abs(bx - clickX);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx < 1) return;
+    const targetTick = bars[bestIdx].start_tick !== undefined
+      ? bars[bestIdx].start_tick
+      : secToTick(bars[bestIdx].start_ms / 1000.0);
+    const syncAll = document.getElementById("chkBarsAllDiffs")?.checked;
+    const diffs = syncAll ? [0, 1, 2, 3] : [state.diff];
+    let changed = false;
+    for (const d of diffs) {
+      const dc = state.chart.difficulties[d];
+      const list = dc.bars[state.track] || [];
+      const idx = list.findIndex((b, k) => {
+        if (k === 0) return false;
+        const st = b.start_tick !== undefined ? b.start_tick : secToTick(b.start_ms / 1000.0);
+        return Math.abs(st - targetTick) <= 120;
+      });
+      if (idx >= 1) {
+        const prev = list[idx - 1];
+        const cur = list[idx];
+        prev.end_ms = cur.end_ms;
+        if (cur.end_tick !== undefined) prev.end_tick = cur.end_tick;
+        list.splice(idx, 1);
+        if (!dc.custom_bars) dc.custom_bars = [false, false, false, false];
+        dc.custom_bars[state.track] = true;
+        changed = true;
+      }
+    }
+    if (changed) syncChartWithServer();
+  }
+
+  function addOrUpdateTempo(tick, bpm) {
+    bpm = Math.max(30, Math.min(320, bpm || 120));
+    const tempo_us = Math.round(60000000 / bpm);
+    const tempos = state.chart.tempos || [];
+    const idx = tempos.findIndex((t) => Math.abs(t.tick - tick) <= 60);
+    if (idx >= 0) {
+      tempos[idx].tempo_us = tempo_us;
+      tempos[idx].bpm = bpm;
+    } else {
+      tempos.push({ ms: 0, tick, tempo_us, bpm });
+    }
+    state.chart.tempos = tempos;
+    syncChartWithServer();
+  }
+
+  function addOrUpdateTimeSig(tick, num, den) {
+    const measures = state.chart.measures || [];
+    const idx = measures.findIndex((m) => Math.abs(m.tick - tick) <= 120);
+    if (idx >= 0) {
+      measures[idx].numerator = num;
+      measures[idx].denominator = den;
+    } else {
+      measures.push({ measure: 0, numerator: num, denominator: den, tick });
+    }
+    state.chart.measures = measures;
+    syncChartWithServer();
+  }
+
+  function deleteTempoOrTsNearX(clickX) {
+    const tempos = state.chart.tempos || [];
+    for (let i = 1; i < tempos.length; i++) {
+      if (Math.abs(secToX(tempos[i].ms / 1000.0) - clickX) <= 28) {
+        tempos.splice(i, 1);
+        syncChartWithServer();
+        return;
+      }
+    }
+    const measures = state.chart.measures || [];
+    for (let i = 1; i < measures.length; i++) {
+      if (Math.abs(secToX(tickToSec(measures[i].tick)) - clickX) <= 32) {
+        measures.splice(i, 1);
+        syncChartWithServer();
+        return;
+      }
+    }
+  }
+
+  function deleteEffectAtTick(tick) {
+    const fxs = getEffects();
+    const idx = fxs.findIndex((e) => tick >= e.start_tick && tick <= e.end_tick);
+    if (idx >= 0) {
+      fxs.splice(idx, 1);
+      updateSubHints();
+      draw();
+    }
   }
 
   canvas.addEventListener("contextmenu", (e) => e.preventDefault());
@@ -682,8 +1156,15 @@
     if (x < LEFT_MARGIN) return;
 
     const clickSec = xToSec(x);
-    // Ruler click -> seek playhead!
+    const rawTick = secToTick(clickSec);
+    const tick = snapTick(rawTick);
+
+    // 1. TOP_RULER click -> seek playhead (right-click removes Tempo/TS marker)
     if (y < TOP_RULER) {
+      if (e.button === 2) {
+        deleteTempoOrTsNearX(x);
+        return;
+      }
       state.playSec = Math.max(0, clickSec);
       if (state.playing && state.hasAudio) {
         const speed = parseFloat(document.getElementById("speedSelect").value) || 1;
@@ -693,11 +1174,28 @@
       return;
     }
 
-    const tick = snapTick(secToTick(clickSec));
-    const laneIdx = Math.floor((y - TOP_RULER) / LANE_H);
+    // 2. PHRASE_STRIP direct click -> split (left) / merge (right)
+    if (y >= PHRASE_Y && y < LANES_TOP) {
+      if (e.button === 2) {
+        mergePhraseNearX(x);
+      } else {
+        splitPhraseAtTick(tick);
+      }
+      return;
+    }
 
-    // Solo strip click -> delete solo on right-click
-    if (y >= TOP_RULER + LANE_H * 4) {
+    // 3. FX_STRIP direct click -> paint or delete screen effect
+    if (y >= FX_Y && y <= FX_Y + FX_H) {
+      if (e.button === 2) {
+        deleteEffectAtTick(rawTick);
+      } else {
+        state.dragAction = { type: "fx", startTick: tick, curTick: tick };
+      }
+      return;
+    }
+
+    // 4. SOLO_STRIP direct click -> delete solo on right-click or drag to create solo
+    if (y >= SOLO_Y && y < FX_Y) {
       const solos = getActiveSolos();
       if (e.button === 2) {
         const ms = clickSec * 1000.0;
@@ -706,10 +1204,14 @@
           solos.splice(si, 1);
           draw();
         }
+      } else {
+        state.dragAction = { type: "solo", startTick: tick, curTick: tick };
       }
       return;
     }
 
+    // 5. Highway lanes click (depends on active tool)
+    const laneIdx = Math.floor((y - LANES_TOP) / LANE_H);
     if (laneIdx < 0 || laneIdx > 3) return;
 
     if (state.tool === "note") {
@@ -718,6 +1220,14 @@
       } else {
         const g = toggleOrAddGem(tick, laneIdx, false);
         if (g) state.dragAction = { type: "sustain", gem: g };
+      }
+    } else if (state.tool === "select") {
+      if (e.button === 2) {
+        state.selection = null;
+        updateSubHints();
+        draw();
+      } else {
+        state.dragAction = { type: "select", startTick: tick, curTick: tick };
       }
     } else if (state.tool === "od") {
       state.dragAction = { type: "od", startTick: tick, curTick: tick };
@@ -729,6 +1239,29 @@
         if (si >= 0) { solos.splice(si, 1); draw(); }
       } else {
         state.dragAction = { type: "solo", startTick: tick, curTick: tick };
+      }
+    } else if (state.tool === "phrase") {
+      if (e.button === 2) {
+        mergePhraseNearX(x);
+      } else {
+        splitPhraseAtTick(tick);
+      }
+    } else if (state.tool === "tempo") {
+      if (e.button === 2) {
+        deleteTempoOrTsNearX(x);
+      } else if (e.shiftKey) {
+        const num = parseInt(document.getElementById("selTsNum").value, 10) || 4;
+        const den = parseInt(document.getElementById("selTsDen").value, 10) || 4;
+        addOrUpdateTimeSig(tick, num, den);
+      } else {
+        const bpm = parseFloat(document.getElementById("inpTempoBpm").value) || 120;
+        addOrUpdateTempo(tick, bpm);
+      }
+    } else if (state.tool === "fx") {
+      if (e.button === 2) {
+        deleteEffectAtTick(rawTick);
+      } else {
+        state.dragAction = { type: "fx", startTick: tick, curTick: tick };
       }
     }
   });
@@ -742,7 +1275,7 @@
     if (state.dragAction.type === "sustain") {
       const g = state.dragAction.gem;
       const dt = Math.max(60, tick - g.tick);
-      g.duration_ticks = dt > 160 ? dt : 60;
+      g.duration_ticks = dt >= 240 ? dt : 58;
       g.duration_ms = Math.round((tickToSec(g.tick + g.duration_ticks) - tickToSec(g.tick)) * 1000.0);
       draw();
     } else {
@@ -755,7 +1288,13 @@
     if (!state.dragAction) return;
     const act = state.dragAction;
     state.dragAction = null;
-    if (act.type === "od") {
+    if (act.type === "select") {
+      const lo = Math.min(act.startTick, act.curTick);
+      const hi = Math.max(act.startTick, act.curTick);
+      state.selection = (hi - lo >= 60) ? { startTick: lo, endTick: hi } : null;
+      updateSubHints();
+      draw();
+    } else if (act.type === "od") {
       applyOverdrivePaint(act.startTick, act.curTick);
     } else if (act.type === "solo") {
       const lo = Math.min(act.startTick, act.curTick);
@@ -763,10 +1302,28 @@
       if (hi - lo >= PPQ) {
         const solos = getActiveSolos();
         if (solos.length < 4) {
+          pushUndo();
           const ms0 = tickToSec(lo) * 1000.0;
           const ms1 = tickToSec(hi) * 1000.0;
           solos.push({ ms: ms0, ms_duration: ms1 - ms0, tick: lo, tick_duration: hi - lo, num_solo_gems: 0 });
           solos.sort((a, b) => a.tick - b.tick);
+        }
+      }
+      draw();
+    } else if (act.type === "fx") {
+      const lo = Math.min(act.startTick, act.curTick);
+      const hi = Math.max(act.startTick, act.curTick);
+      if (hi - lo >= 240) {
+        const fxId = parseInt(document.getElementById("selFxType").value, 10) || 42;
+        const fxs = getEffects();
+        const uniq = new Set(fxs.map((e) => e.fx_id));
+        if (!uniq.has(fxId) && uniq.size >= 8) {
+          alert("La plantilla AQUALUNG soporta hasta 8 tipos de efecto distintos por canción (puedes reutilizar cualquiera de los ya usados).");
+        } else {
+          pushUndo();
+          fxs.push({ start_tick: lo, end_tick: hi, fx_id: fxId });
+          fxs.sort((a, b) => a.start_tick - b.start_tick);
+          updateSubHints();
         }
       }
       draw();
@@ -786,9 +1343,27 @@
     draw();
   }, { passive: false });
 
-  // Keyboard shortcuts & Live Tap-to-Chart (A S D F / 1 2 3 4)
+  // Keyboard shortcuts (Undo/Redo, Copy/Paste/Delete, Space, Live Tap-to-Chart)
   window.addEventListener("keydown", (e) => {
     if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName)) return;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+      const k = e.key.toLowerCase();
+      if (k === "z" && !e.shiftKey) { e.preventDefault(); doUndo(); return; }
+      if (k === "y" || (k === "z" && e.shiftKey)) { e.preventDefault(); doRedo(); return; }
+      if (k === "c") { if (copySelection() > 0) e.preventDefault(); return; }
+      if (k === "v") { if (pasteClipboard() > 0) e.preventDefault(); return; }
+    }
+    if ((e.code === "Delete" || e.code === "Backspace") && state.selection) {
+      e.preventDefault();
+      deleteSelection();
+      return;
+    }
+    if (e.code === "Escape" && state.selection) {
+      state.selection = null;
+      updateSubHints();
+      draw();
+      return;
+    }
     if (e.code === "Space") {
       e.preventDefault();
       state.playing ? stopPlay(false) : startPlay();
@@ -850,7 +1425,171 @@
       document.querySelectorAll("#toolSelector .seg").forEach((x) => x.classList.remove("active"));
       b.classList.add("active");
       state.tool = b.dataset.tool;
+      updateSubToolbar();
+      draw();
     });
+  });
+
+  // Contextual sub-toolbar actions
+  document.getElementById("inpMaxBarSec").addEventListener("input", (e) => {
+    document.getElementById("lblMaxBarSec").textContent = e.target.value;
+    updateSubHints();
+    draw();
+  });
+
+  async function runAutoSplit(scope) {
+    const maxSec = parseFloat(document.getElementById("inpMaxBarSec").value) || 3.2;
+    const res = await api("/api/auto-split-bars", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        chart: state.chart,
+        max_bar_ms: maxSec * 1000,
+        scope,
+        diff: state.diff,
+        track: state.track,
+      }),
+    });
+    state.chart = res.chart;
+    refreshHeaderAndCounts();
+    draw();
+  }
+
+  document.getElementById("btnAutoSplitBars").addEventListener("click", () => {
+    const syncAll = document.getElementById("chkBarsAllDiffs").checked;
+    runAutoSplit(syncAll ? "all_diffs" : "track");
+  });
+  document.getElementById("btnAutoSplitAll").addEventListener("click", () => runAutoSplit("all"));
+
+  document.getElementById("btnResetBars").addEventListener("click", async () => {
+    const syncAll = document.getElementById("chkBarsAllDiffs").checked;
+    const res = await api("/api/reset-bars", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        chart: state.chart,
+        scope: syncAll ? "all_diffs" : "track",
+        diff: state.diff,
+        track: state.track,
+      }),
+    });
+    state.chart = res.chart;
+    refreshHeaderAndCounts();
+    draw();
+  });
+
+  document.getElementById("btnApplyTempoPlayhead").addEventListener("click", () => {
+    const bpm = parseFloat(document.getElementById("inpTempoBpm").value) || 120;
+    addOrUpdateTempo(snapTick(secToTick(state.playSec)), bpm);
+  });
+
+  document.getElementById("btnApplyTsPlayhead").addEventListener("click", () => {
+    const num = parseInt(document.getElementById("selTsNum").value, 10) || 4;
+    const den = parseInt(document.getElementById("selTsDen").value, 10) || 4;
+    addOrUpdateTimeSig(snapTick(secToTick(state.playSec)), num, den);
+  });
+
+  document.getElementById("chkClearTemplateFx").addEventListener("change", (e) => {
+    state.chart.clear_template_fx = e.target.checked;
+    updateSubHints();
+  });
+
+  document.getElementById("btnClearFx").addEventListener("click", () => {
+    if (!confirm("¿Borrar todos los efectos de pantalla de esta canción?")) return;
+    pushUndo();
+    state.chart.effects = [];
+    updateSubHints();
+    draw();
+  });
+
+  // Undo / Redo & Selection Copy/Paste/Delete buttons
+  document.getElementById("btnUndo").addEventListener("click", doUndo);
+  document.getElementById("btnRedo").addEventListener("click", doRedo);
+  document.getElementById("btnCopySel").addEventListener("click", () => copySelection());
+  document.getElementById("btnPasteSel").addEventListener("click", () => pasteClipboard());
+  document.getElementById("btnDelSel").addEventListener("click", () => deleteSelection());
+
+  // Polish PSP (Humanize / Alternate hands / Spread repetitions / Simplify)
+  async function runPolish(action, scope = "track") {
+    const hint = document.getElementById("polishStatsHint");
+    hint.textContent = "Puliendo...";
+    try {
+      pushUndo();
+      const level = parseInt(document.getElementById("selSimplifyLvl").value, 10) || 2;
+      const res = await api("/api/polish-chart", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chart: state.chart,
+          action,
+          scope,
+          diff: state.diff,
+          track: state.track,
+          level,
+        }),
+      });
+      state.chart = res.chart;
+      refreshHeaderAndCounts();
+      draw();
+      const s = res.stats || {};
+      hint.textContent = `✓ Listo: -${s.removed || 0} notas • ${s.chords_reduced || 0} acordes simplif. • ${s.colors_changed || 0} colores alternados`;
+    } catch (err) {
+      hint.textContent = `Error: ${err.message}`;
+    }
+  }
+  document.getElementById("btnPolishHumanize").addEventListener("click", () => runPolish("humanize", "track"));
+  document.getElementById("btnPolishHumanizeAll").addEventListener("click", () => runPolish("humanize", "all"));
+  document.getElementById("btnPolishAlternate").addEventListener("click", () => runPolish("alternate", "track"));
+  document.getElementById("btnPolishSpread").addEventListener("click", () => runPolish("spread", "track"));
+  document.getElementById("btnPolishSimplify").addEventListener("click", () => runPolish("simplify", "track"));
+
+  document.getElementById("exportVolumeDb").addEventListener("input", (e) => {
+    const v = parseFloat(e.target.value) || 0;
+    document.getElementById("lblExportVol").textContent = `${v > 0 ? "+" : ""}${v.toFixed(1)} dB`;
+  });
+
+  // Live Audio Offset (ms) controls
+  function setAudioOffsetMs(ms) {
+    state.audioOffsetMs = Math.max(-30000, Math.min(30000, Math.round(ms || 0)));
+    const inp = document.getElementById("inpAudioOffsetMs");
+    if (inp) inp.value = String(state.audioOffsetMs);
+    if (state.playing && state.hasAudio) {
+      const speed = parseFloat(document.getElementById("speedSelect").value) || 1;
+      startStemNodes(state.playSec, speed);
+    }
+    updateScrollRange();
+    draw();
+  }
+
+  document.getElementById("inpAudioOffsetMs").addEventListener("change", (e) => {
+    setAudioOffsetMs(parseFloat(e.target.value) || 0);
+  });
+  document.getElementById("btnOffM50").addEventListener("click", () => setAudioOffsetMs(state.audioOffsetMs - 50));
+  document.getElementById("btnOffM10").addEventListener("click", () => setAudioOffsetMs(state.audioOffsetMs - 10));
+  document.getElementById("btnOffP10").addEventListener("click", () => setAudioOffsetMs(state.audioOffsetMs + 10));
+  document.getElementById("btnOffP50").addEventListener("click", () => setAudioOffsetMs(state.audioOffsetMs + 50));
+
+  document.getElementById("btnAlignFirstNote").addEventListener("click", () => {
+    if (!state.chart) return;
+    // Find earliest note across active track (or all 4 tracks if active is empty)
+    let firstTick = Infinity;
+    const active = getActiveGems();
+    if (active.length) {
+      firstTick = active[0].tick;
+    } else {
+      for (let t = 0; t < 4; t++) {
+        const gs = state.chart.difficulties[state.diff].gems[t];
+        if (gs.length && gs[0].tick < firstTick) firstTick = gs[0].tick;
+      }
+    }
+    if (!isFinite(firstTick)) {
+      alert("No hay notas en el mapa para alinear.");
+      return;
+    }
+    const firstNoteSec = tickToSec(firstTick);
+    // Shift audio so whatever is currently at the playhead lands on firstNoteSec
+    const deltaMs = Math.round((firstNoteSec - state.playSec) * 1000.0);
+    setAudioOffsetMs(state.audioOffsetMs + deltaMs);
   });
 
   document.getElementById("snapSelect").addEventListener("change", (e) => {
@@ -898,7 +1637,8 @@
       if (res.atm_info) showAtmInfo(res.atm_info, res.existing_atm);
       refreshHeaderAndCounts();
       const eg = res.chart.difficulties[3].gems.map((t) => t.length).join(", ");
-      setStatus("importStatus", `✓ Importado: ${res.chart.title} - ${res.chart.artist}\nNotas Expert [D,B,G,V]: [${eg}] | Stems: ${(res.stems_found || []).join(", ") || "ninguno"}`, "ok");
+      const warnTxt = (res.warnings && res.warnings.length) ? ("\nAvisos:\n  ! " + res.warnings.join("\n  ! ")) : "";
+      setStatus("importStatus", `✓ Importado: ${res.chart.title} - ${res.chart.artist}\nNotas Expert [D,B,G,V]: [${eg}] | Stems: ${(res.stems_found || []).join(", ") || "ninguno"}${warnTxt}`, warnTxt ? "warn" : "ok");
       draw();
     } catch (err) {
       setStatus("importStatus", `Error: ${err.message}`, "err");
@@ -907,20 +1647,24 @@
 
   async function handleFiles(fileList) {
     for (const file of fileList) {
-      setStatus("importStatus", `Subiendo ${file.name}...`);
+      setStatus("importStatus", `Subiendo ${file.name} (${(file.size / 1048576).toFixed(1)} MB)...`);
       try {
-        const buf = await file.arrayBuffer();
-        const bytes = new Uint8Array(buf);
-        let bin = "";
-        for (let i = 0; i < bytes.length; i += 0x8000) {
-          bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-        }
         const res = await api("/api/upload", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ filename: file.name, data_b64: btoa(bin) }),
+          headers: {
+            "Content-Type": "application/octet-stream",
+            "X-Filename": encodeURIComponent(file.name),
+          },
+          body: file,
         });
-        if (res.kind === "chart" || res.kind === "ini") {
+        if (res.kind === "rb3con") {
+          state.chart = res.chart;
+          state.songId = res.song_id;
+          await syncStemsFromMeta(res.stems || {});
+          refreshHeaderAndCounts();
+          const warnTxt = (res.warnings && res.warnings.length) ? ("\nAvisos:\n  ! " + res.warnings.join("\n  ! ")) : "";
+          setStatus("importStatus", `✓ Paquete RB3 CON importado: ${res.chart.title} - ${res.chart.artist} (stems: ${Object.keys(res.stems || {}).length})${warnTxt}`, warnTxt ? "warn" : "ok");
+        } else if (res.kind === "chart" || res.kind === "ini") {
           state.chart = res.chart;
           state.songId = res.song_id;
           refreshHeaderAndCounts();
@@ -953,18 +1697,16 @@
 
   // Per-slot 5-stem uploader (click OR drag & drop directly onto each instrument row)
   async function uploadStemFile(slot, file) {
-    setStatus("importStatus", `Cargando stem ${STEM_NAMES[slot]}: ${file.name}...`);
+    setStatus("importStatus", `Cargando stem ${STEM_NAMES[slot]}: ${file.name} (${(file.size / 1048576).toFixed(1)} MB)...`);
     try {
-      const buf = await file.arrayBuffer();
-      const bytes = new Uint8Array(buf);
-      let bin = "";
-      for (let i = 0; i < bytes.length; i += 0x8000) {
-        bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-      }
       const res = await api("/api/upload-stem", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ slot, filename: file.name, data_b64: btoa(bin) }),
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "X-Slot": String(slot),
+          "X-Filename": encodeURIComponent(file.name),
+        },
+        body: file,
       });
       await syncStemsFromMeta(res.stems || {});
       setStatus("importStatus", `✓ Stem ${STEM_NAMES[slot]} cargado (${file.name}). Ya puedes escucharlo aislado en el Editor.`, "ok");
@@ -1106,6 +1848,8 @@
           out_dir: document.getElementById("exportOutDir").value.trim(),
           build_audio: document.getElementById("chkBuildAudio").checked,
           build_preview: document.getElementById("chkBuildPreview").checked,
+          volume_db: parseFloat(document.getElementById("exportVolumeDb").value) || 0.0,
+          audio_offset_ms: state.audioOffsetMs || 0,
         }),
       });
       let lines = [`✓ Carpeta creada: ${res.folder}`, `  • RBU: ${res.rbu}`];
@@ -1131,6 +1875,14 @@
     fillSel("metaGenre", data.genres);
     fillSel("metaEra", data.eras);
 
+    state.effectsCatalog = data.effects_catalog || [];
+    const selFx = document.getElementById("selFxType");
+    if (selFx && state.effectsCatalog.length) {
+      selFx.innerHTML = state.effectsCatalog
+        .map((fx) => `<option value="${fx.id}">${fx.name} (fx${fx.id})</option>`)
+        .join("");
+    }
+
     const chips = document.getElementById("pspChips");
     chips.innerHTML = "";
     for (const dir of data.psp_dirs) {
@@ -1149,6 +1901,9 @@
 
     state.chart = data.chart;
     state.songId = data.song_id;
+    state.audioOffsetMs = data.audio_offset_ms || 0;
+    const offInp = document.getElementById("inpAudioOffsetMs");
+    if (offInp) offInp.value = String(state.audioOffsetMs);
     refreshHeaderAndCounts();
     await syncStemsFromMeta(data.stems || {});
     draw();

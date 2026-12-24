@@ -19,6 +19,7 @@ int set_load_difficulty(uint32_t difficulty);
 int load_gems(BumpAllocator *allocator, const GameProfile *profile, uint32_t difficulty);
 int load_bars(BumpAllocator *allocator, const GameProfile *profile);
 int load_solos(BumpAllocator *allocator, const GameProfile *profile);
+int load_screen_effects(const GameProfile *profile);
 void clear_all_solos(const GameProfile *profile);
 float apply_custom_song_duration(const GameProfile *profile);
 void apply_custom_star_thresholds(const GameProfile *profile);
