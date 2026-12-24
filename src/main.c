@@ -1406,6 +1406,34 @@ static int h_verify_files(uint32_t *param_1, uint32_t *param_2) {
   return verify_files(param_1, param_2);
 }
 
+/*
+ * Hot-refresh API for companion rbmulti plugin (protocol-compatible with mabifield/rbcustoms):
+ * rbmulti inspects jal @ 0x08A2E7C4 -> target t -> checks R32(t-8) == 0x41434252 ("RBCA")
+ * and calls R32(t-4)(folder) on the game thread after receiving a custom song over Wi-Fi.
+ */
+static int ud_api_refresh(const char *folder) {
+  ud_log("rbmulti refresh requested for '%s'", folder ? folder : "(all)");
+  // Restore original game song/dict counts before re-injecting so songs are never duplicated
+  if (g_customs_injected && g_orig_song_count > 0 && g_orig_text_count > 0) {
+    uint32_t song_mgr = *(volatile uint32_t *)0x08C0B65CU;
+    uint32_t sc1_addr = IS_VALID_USER_PTR(song_mgr) ? (song_mgr + 0x30U) : g_profile.song_count1_addr;
+    uint32_t sc2_addr = IS_VALID_USER_PTR(song_mgr) ? song_mgr : g_profile.song_count2_addr;
+    _sw((uint32_t)g_orig_song_count, sc1_addr);
+    _sw((uint32_t)g_orig_song_count, sc2_addr);
+    _sw((uint32_t)g_orig_text_count, g_profile.dict_count_addr);
+    g_customs_injected = 0;
+  }
+  init_custom_manager(&custom_man);
+  discover_customs(&custom_man);
+  if (custom_man.custom_count == 0) {
+    return 1;
+  }
+  int ok = inject_custom_songs_into_tables("rbmulti_refresh");
+  return ok ? 1 : 0;
+}
+
+static uint32_t g_verify_tramp[4] __attribute__((aligned(16)));
+
 static uint8_t g_shot_row[480 * 3] __attribute__((aligned(4)));
 
 // Compact 5x7 uppercase bitmap font (row bits b4..b0) for on-screen screenshot toast
@@ -1859,7 +1887,12 @@ static int main_init(void) {
   _sw(MAKE_JUMP(&h_game_init), g_profile.j_init_game);
   _sw(g_profile.file_size_patch_instr, g_profile.file_size_check_addr);
   _sw(0, g_profile.hash_check_addr);
-  _sw(MAKE_CALL(&h_verify_files), g_profile.jal_verify_files);
+  // Install RBCA header right before verify_files jump trampoline so rbmulti can call ud_api_refresh()
+  g_verify_tramp[0] = 0x41434252U; // "RBCA"
+  g_verify_tramp[1] = (uint32_t)&ud_api_refresh;
+  g_verify_tramp[2] = MAKE_JUMP(&h_verify_files);
+  g_verify_tramp[3] = 0U; // delay slot nop
+  _sw(MAKE_CALL(&g_verify_tramp[2]), g_profile.jal_verify_files);
 
     // Hook ONLY the safe post-boot 0-DLC song-list loader calls (0x08A2E6E8, 0x08A2E824).
   // Also patch s2=0 (0x00009021) -> s2=1 (0x24120001) at 0x08A2E6F0 and 0x08A2E82C when

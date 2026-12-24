@@ -14,8 +14,16 @@
 
 A PSP / PPSSPP plugin that enables custom songs in **Rock Band Unplugged** (`ULUS10418`, US ISO CRC32 `FC17DAFF`), refactored for better stability on real PSP hardware (ARK-4, PRO-C, LME, Adrenaline), multi-language support, simpler setup, and built-in diagnostics.
 
-### What's Improved in This Fork (`v2.6.1-fork`)
+### What's Improved in This Fork (`v2.7.0-fork`)
 
+- **2-Player LAN/Wi-Fi Multiplayer for USA `ULUS10418` — Real PSP ↔ PPSSPP & PPSSPP ↔ PPSSPP (`rbmulti/`, MIT) (`v2.7.0-fork`):**
+  - Full port of [mabifield/rbu-multiplayer](https://github.com/mabifield/rbu-multiplayer) (`rbmulti v12`, MIT license preserved in `rbmulti/LICENSE`) to **USA `ULUS10418`** with all ~45 EBOOT addresses verified against decrypted `ULUS10418` RAM, keeping 100% UDP wire-protocol compatibility (`ports 19733/19734`, `v12`) with EUR `rbmulti`.
+  - **Seamless `UnpluggedDeluxe` 0-DLC Integration:** exposes the `RBCA` hot-refresh bridge (`ud_api_refresh`), resolves 18-character shortened custom IDs in `CUSTOMS/`, skips writing `BEATMATCH.STR.EDAT` (~6 MB saved per received song), and reloads received customs live without restarting the game!
+  - **Real PSP Hardware Hardening (tested end-to-end Real PSP ↔ PC PPSSPP):**
+    - `UDBootstrap.prx` automatically loads optional `rbmulti.prx` into `PSP_SMEM_High` right after `UnpluggedDeluxe.prx` (no `GAME.txt` changes needed).
+    - `build.py` marks `sceNet`, `sceNetInet`, `sceNetApctl`, and `sceAtrac3plus` imports as late-binding weak (`0x4009`) so real PSP `loadcore` loads `rbmulti.prx` cleanly before `sceUtilityLoadNetModule`.
+    - Early `1280 KB` user-RAM reservation (`RBM_NET_RSV`) released right before `inet_up()` prevents `0x800208D9`/`0x80020190` (`NO_MEMORY`) after RBU claims its heap, with a `256 KB` `sceNetInit(0x40000)` pool, `ENOBUFS (105)` backoff, and 30 Hz retransmit pacing for rock-solid real-PSP Wi-Fi stability.
+    - Runtime plugin directory detection (`ms0:/SEPLUGINS/...`, `ef0:/SEPLUGINS/...`, `ms0:/PSP/PLUGINS/...`), automatic Infrastructure Wi-Fi slot detection (`1..5`), and optional `rbmulti.ini` (`peer_ip`, `port_offset`, `peer_port_offset`, `apctl_slot`) for VPN/Internet play or 2-instance localhost testing.
 - **Long-Name Stack Overflow Fix & Extra Free RAM Headroom (`v2.6.1-fork`):**
   - Automatically generates compact, deterministic 18-character alphanumeric virtual IDs (shorter than stock 19-char `YOURENOROCKNROLLFUN`) mapped transparently via VFS to your actual folder on disk — fixes Quickplay audio-beep freezes and `.ATM` load crashes on customs with long folder names (`25+` chars) without renaming any folders!
   - Lowered default custom heap from 512 KB to 320 KB (`UnpluggedDeluxe.ini`), freeing +192 KB extra user RAM for `sceAtrac` / `sceIoOpenAsync` on real PSP hardware.
@@ -145,13 +153,16 @@ python3 build.py
 Outputs:
 - `build/UnpluggedDeluxe.prx`
 - `build/UDBootstrap.prx`
+- `build/rbmulti.prx`
 - `dist/PSP-UnpluggedDeluxe.zip`
 - `dist/PPSSPP-UnpluggedDeluxe.zip`
+- `dist/PSP-RBMulti-US.zip` (all-in-one Real PSP package with `UDBootstrap.prx` + `UnpluggedDeluxe.prx` + `rbmulti.prx`)
+- `dist/PPSSPP-RBMulti-US.zip` (PPSSPP companion multiplayer plugin)
 
 ### Acknowledgements
 
 - **[maodus](https://github.com/maodus/UnpluggedDeluxe)** — original UnpluggedDeluxe, ATMTool, mid2rbu, and RBUTool.
-- **[mabifield](https://github.com/mabifield/rbu-custom-songs)** (MIT) — RBU `BEATMATCH` screen-effects VM discovery, official `GameGem` field documentation, PSP hand-alternation / humanizer algorithms, and STFS/DTA `.rb3con` format notes.
+- **[mabifield](https://github.com/mabifield/rbu-multiplayer)** & **[mabifield/rbu-custom-songs](https://github.com/mabifield/rbu-custom-songs)** (MIT) — original `rbmulti` 2-player multiplayer plugin (ported to USA `ULUS10418` + real PSP hardware), RBU `BEATMATCH` screen-effects VM discovery, official `GameGem` field documentation, PSP hand-alternation / humanizer algorithms, and STFS/DTA `.rb3con` format notes.
 - MiloHax Discord server.
 - Contributors of the RB3 decompilation effort.
 
@@ -167,8 +178,16 @@ Outputs:
 
 Plugin para PSP / PPSSPP que permite cargar canciones personalizadas (*customs*) en **Rock Band Unplugged** (`ULUS10418`, ISO US con CRC32 `FC17DAFF`), refactorizado para mejorar la estabilidad en PSP real (ARK-4, PRO-C, LME, Adrenaline), añadir soporte multiidioma, simplificar la instalación e incorporar diagnósticos integrados.
 
-### Mejoras de este Fork (`v2.6.1-fork`)
+### Mejoras de este Fork (`v2.7.0-fork`)
 
+- **Multijugador 2 Jugadores LAN/Wi-Fi para USA `ULUS10418` — PSP Real ↔ PPSSPP y PPSSPP ↔ PPSSPP (`rbmulti/`, MIT) (`v2.7.0-fork`):**
+  - Port completo de [mabifield/rbu-multiplayer](https://github.com/mabifield/rbu-multiplayer) (`rbmulti v12`, licencia MIT preservada en `rbmulti/LICENSE`) a **USA `ULUS10418`** con las ~45 direcciones verificadas contra volcado RAM de `ULUS10418`, manteniendo compatibilidad total de protocolo UDP (`puertos 19733/19734`, `v12`) con `rbmulti` EUR.
+  - **Integración nativa con `UnpluggedDeluxe` 0-DLC:** expone el puente `RBCA` (`ud_api_refresh`), resuelve IDs acortados de 18 caracteres en `CUSTOMS/`, omite escribir `BEATMATCH.STR.EDAT` (~6 MB ahorrados por canción recibida) y recarga customs recién transferidas al vuelo sin reiniciar el juego.
+  - **Estabilidad para PSP real (probado de principio a fin PSP real ↔ PC PPSSPP):**
+    - `UDBootstrap.prx` carga automáticamente `rbmulti.prx` (opcional) en `PSP_SMEM_High` justo después de `UnpluggedDeluxe.prx` sin tocar `GAME.txt`.
+    - `build.py` marca los imports `sceNet`, `sceNetInet`, `sceNetApctl` y `sceAtrac3plus` como *late-bind* (`0x4009`) para carga limpia en firmware real.
+    - Reserva temprana de `1280 KB` (`RBM_NET_RSV`) liberada al abrir red (evita `0x800208D9`/`0x80020190` tras el heap de RBU), pool `sceNetInit(0x40000)` de `256 KB`, backoff ante `ENOBUFS (105)` y control de retransmisiones para partidas completas sin cortes en Wi-Fi real (recomendado: desactivar *Modo ahorro de energía WLAN* en PSP y usar Wi-Fi 2,4 GHz `802.11 b/g/n`, `20 MHz`, `WPA2-AES` con ARK-4 WPA2).
+    - Detección dinámica de carpeta (`ms0:/SEPLUGINS/...`, `ef0:/SEPLUGINS/...`, `ms0:/PSP/PLUGINS/...`), autodetección de perfil Wi-Fi (`1..5`) y `rbmulti.ini` opcional (`peer_ip`, `port_offset`, `peer_port_offset`, `apctl_slot`) para jugar por VPN/Internet o probar 2 instancias en la misma PC.
 - **Corrección de Crash por Nombres Largos y Más RAM Libre (`v2.6.1-fork`):**
   - Genera automáticamente IDs virtuales cortos de máximo 18 caracteres alfanuméricos (menores que el oficial `YOURENOROCKNROLLFUN` de 19 chars) redirigidos por VFS a tu carpeta real — elimina los pitidos/apagones en Quickplay y freezes al abrir `.ATM` en canciones con nombres de carpeta largos (`25+` caracteres), ¡sin renombrar carpetas!
   - Heap por defecto reducido de 512 KB a 320 KB (`UnpluggedDeluxe.ini`), liberando +192 KB extra de RAM de usuario para `sceAtrac` en PSP real.
@@ -298,12 +317,15 @@ python3 build.py
 Archivos generados:
 - `build/UnpluggedDeluxe.prx`
 - `build/UDBootstrap.prx`
+- `build/rbmulti.prx`
 - `dist/PSP-UnpluggedDeluxe.zip`
 - `dist/PPSSPP-UnpluggedDeluxe.zip`
+- `dist/PSP-RBMulti-US.zip` (paquete completo para PSP real con `UDBootstrap.prx` + `UnpluggedDeluxe.prx` + `rbmulti.prx`)
+- `dist/PPSSPP-RBMulti-US.zip` (plugin acompañante multijugador para PPSSPP)
 
 ### Agradecimientos
 
 - **[maodus](https://github.com/maodus/UnpluggedDeluxe)** — autor original de UnpluggedDeluxe, ATMTool, mid2rbu y RBUTool.
-- **[mabifield](https://github.com/mabifield/rbu-custom-songs)** (MIT) — hallazgos de la VM de efectos de pantalla en `BEATMATCH`, documentación de campos oficiales de `GameGem`, algoritmos de alternancia de manos/humanizador PSP y notas de formato STFS/DTA `.rb3con`.
+- **[mabifield](https://github.com/mabifield/rbu-multiplayer)** y **[mabifield/rbu-custom-songs](https://github.com/mabifield/rbu-custom-songs)** (MIT) — autor original del plugin multijugador `rbmulti` (portado a USA `ULUS10418` + hardware PSP real), hallazgos de la VM de efectos de pantalla en `BEATMATCH`, documentación de campos oficiales de `GameGem`, algoritmos de alternancia de manos/humanizador PSP y notas de formato STFS/DTA `.rb3con`.
 - Servidor de Discord MiloHax.
 - Colaboradores del proyecto de decompilación de RB3.

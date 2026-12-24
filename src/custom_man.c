@@ -314,7 +314,11 @@ void discover_customs(CustomManager *custom_man) {
           break;
         }
         if (ent.d_name[0] != '.' && FIO_S_ISDIR(ent.d_stat.st_mode)) {
-          scan_custom_entry(custom_man, customs_dir, ent.d_name, 1);
+          // Skip temporary rbmulti song-transfer staging/backup directories
+          if (stricmp_fixed(ent.d_name, "TMP_", 4) != 0 &&
+              stricmp_fixed(ent.d_name, "COPIA_", 6) != 0) {
+            scan_custom_entry(custom_man, customs_dir, ent.d_name, 1);
+          }
         }
         memset(&ent, 0, sizeof(ent));
       }

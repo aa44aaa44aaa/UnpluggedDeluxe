@@ -97,7 +97,7 @@ static void k_log_hex(const char *prefix, unsigned int val) {
   k_log_pair(prefix, h);
 }
 
-static int load_and_start_user_prx(const char *prx_path, const char *arg_dir) {
+static int load_and_start_user_prx_ex(const char *prx_path, const char *arg_dir, int attach_ipc) {
   SceKernelLMOption opt;
   k_memset(&opt, 0, (int)sizeof(opt));
   opt.size = sizeof(opt);
@@ -117,7 +117,7 @@ static int load_and_start_user_prx(const char *prx_path, const char *arg_dir) {
   // Pass plugin_dir plus optional "|0xXXXXXXXX" user-RAM IPC pointer for hardware NOTE button
   char start_arg[300];
   k_strcpy(start_arg, arg_dir, sizeof(start_arg));
-  if (g_ipc != NULL) {
+  if (attach_ipc && g_ipc != NULL) {
     char hex_ptr[16];
     k_hex32((unsigned int)g_ipc, hex_ptr);
     k_strcat(start_arg, "|", sizeof(start_arg));
@@ -137,12 +137,22 @@ static int load_and_start_user_prx(const char *prx_path, const char *arg_dir) {
   return modid;
 }
 
+static int load_and_start_user_prx(const char *prx_path, const char *arg_dir) {
+  return load_and_start_user_prx_ex(prx_path, arg_dir, 1);
+}
+
+static int k_file_exists(const char *path) {
+  SceIoStat st;
+  k_memset(&st, 0, (int)sizeof(st));
+  return sceIoGetstat(path, &st) >= 0;
+}
+
 static int bootstrap_thread(SceSize args, void *argp) {
   (void)args;
   (void)argp;
 
   k_log_reset();
-  k_log_str("=== UDBootstrap v2.5.0-fork ===\n");
+  k_log_str("=== UDBootstrap v2.7.0-fork ===\n");
   k_log_pair("Plugin dir: ", g_plugin_dir);
 
   // Wait politely (10ms interval, up to 15s) for Rock Band Unplugged main module.
@@ -207,6 +217,40 @@ static int bootstrap_thread(SceSize args, void *argp) {
   if (res < 0) {
     k_log_hex("ERROR: Could not load UnpluggedDeluxe.prx, last err=", (unsigned int)res);
     return sceKernelExitDeleteThread(0);
+  }
+
+  // Optionally auto-load companion rbmulti.prx (multiplayer plugin) immediately after UnpluggedDeluxe
+  // so it can reserve user RAM for pspnet_inet before RBU allocates its full game heap.
+  {
+    char rbm_local[256];
+    k_strcpy(rbm_local, g_plugin_dir, sizeof(rbm_local));
+    k_strcat(rbm_local, "rbmulti.prx", sizeof(rbm_local));
+    const char *rbm_paths[5] = {
+      rbm_local,
+      "ms0:/SEPLUGINS/rbmulti/rbmulti.prx",
+      "ms0:/SEPLUGINS/UnpluggedDeluxe/rbmulti.prx",
+      "ef0:/SEPLUGINS/rbmulti/rbmulti.prx",
+      "ef0:/SEPLUGINS/UnpluggedDeluxe/rbmulti.prx"
+    };
+    const char *rbm_dirs[5] = {
+      g_plugin_dir,
+      "ms0:/SEPLUGINS/rbmulti/",
+      "ms0:/SEPLUGINS/UnpluggedDeluxe/",
+      "ef0:/SEPLUGINS/rbmulti/",
+      "ef0:/SEPLUGINS/UnpluggedDeluxe/"
+    };
+    int rbm_loaded = 0;
+    for (int i = 0; i < 5; i++) {
+      if (k_file_exists(rbm_paths[i])) {
+        if (load_and_start_user_prx_ex(rbm_paths[i], rbm_dirs[i], 0) >= 0) {
+          rbm_loaded = 1;
+        }
+        break;
+      }
+    }
+    if (!rbm_loaded) {
+      k_log_str("rbmulti.prx not found (optional multiplayer plugin skipped).\n");
+    }
   }
 
   // Lightweight kernel watcher for the Music Note (♪) hardware button (PSP_CTRL_NOTE)
