@@ -329,7 +329,7 @@ static void macro_tick(void) {
         if (cur == (int)mac->arg) { mac++; mac_timeout = 0; break; }
         if (cur < 0 || ++mac_timeout > 40) { mac_failed = 1; mac = 0; break; }
         g_inject_make = cur < (int)mac->arg ? PSP_CTRL_DOWN : PSP_CTRL_UP;
-        mac_wait = 12;
+        mac_wait = 9;
         break;
     }
     case M_WAIT_TOP:
@@ -396,10 +396,12 @@ static int end_ok;
 // ---- sesión ----
 static const Step mac_resume[] = { {M_SEL, 0}, {M_PRESS, PSP_CTRL_CROSS}, {M_END} };
 static int keep_stage, keep_t, keep_sel, keep_later;     // pantalla «CANCIONES RECIBIDAS»
+static int pick_curtain, pick_hold, pick_fade, pick_linked;   // telón oficial al entrar a QuickPlaySelect
 static void leave(const char *why) {
     logf("mp: fin de sesion (%s) fase=%d", why, phase);
     int unpause = (phase == PH_HOLD || phase == PH_PAUSE) && !pc_st;   // que el juego no se quede en pausa (en CONTROLES, ya saldrá él)
     pc_st = 0; pc_home = 0;
+    pick_curtain = 0; pick_hold = 0; pick_fade = 0; pick_linked = 0;
     x_cancel(); x_id = 0; x_state = XS_NONE;
     if (game_ptr() && ui_stack_has("HUD")) restore_later = 1;   // sigue la canción en solitario sin poder fallar
     else restore_mode_flags();
@@ -1083,6 +1085,32 @@ static void draw_link(void) {
     if (g_net_state == NET_READY && g_net_peers == 0)
         rbu_ftextc(RF_LIST, 240, 176, C_DIM, "Nadie más en la red de casa todavía", 1, 1);
     help(0, 0, "○ CANCELAR");
+}
+
+// Telón oficial de transición para el anfitrión (oculta el paso interno Options -> MainMenu -> QuickPlaySelect)
+static void draw_host_transition(int alpha) {
+    if (alpha <= 0) return;
+    if (alpha >= 250) {
+        // Fondo completamente opaco: nada de Options ni MainMenu ni el cursor saltando se ve detrás
+        rbu_draw_screen_bg();
+        if (g_rt[RT_HELP_PAT].pix) rbu_tile(RT_HELP_PAT, 0, 0, 480, 272, 64, 32, 0x1A605848u);
+        rbu_draw_popup_band(68, 144, "ANFITRIÓN");
+        int sp = wave8(48, 0) >> 5;
+        ui_circle(116, 146, 22, 0xFF1D140Au);
+        if (!rbu_icon_glyph(96, 126, 40, 0x043F, 0xFFFFFFFFu))
+            ui_icon(96, 126, 40, ICON_DISC, mixc(C_TEAL, C_TEAL_HI, wave8(48, 0)));
+        ui_rect(115 + (sp < 4 ? sp : 7 - sp) - 2, 126, 2, 8, 0xA0FFFFFFu);
+        rbu_ftext_sh(RF_LARGE, 152, 118, C_OK, pick_linked ? "¡CONECTADO!" : "MULTIJUGADOR", 20, 31);
+        static const char *dots[4] = {"", ".", "..", "..."};
+        char msg[64];
+        mini_snprintf(msg, sizeof(msg), "Abriendo selección de canciones%s", dots[(frame / 16) & 3]);
+        rb_text(154, 146, 0xFFEAECEEu, msg);
+        rbu_draw_helpbar("", "PREPARANDO LISTA DE CANCIONES", "");
+    } else {
+        // Fundido suave hacia QuickPlaySelect ya cargado debajo
+        u32 a = (u32)alpha << 24;
+        ui_rect(0, 0, 480, 272, a | 0x000A0806u);
+    }
 }
 
 static void draw_wait_host(void) {
@@ -4107,7 +4135,13 @@ void mp_frame(void) {
         if (pressed & PSP_CTRL_CIRCLE) { leave("cancelado"); break; }
         if (peer_valid) {
             phase = PH_PICK;
-            if (role == ROLE_HOST) { g_block_input = 0; set_toast("¡Conectados! Elige canción"); }
+            if (role == ROLE_HOST) {
+                pick_curtain = 1; pick_hold = 0; pick_fade = 0; pick_linked = 1;
+                g_block_input = 1;
+                draw_host_transition(255);
+            } else {
+                draw_wait_host();
+            }
             break;
         }
         draw_link();
@@ -4135,8 +4169,14 @@ void mp_frame(void) {
             if (pressed & PSP_CTRL_SELECT) leave("salir");
         } else if (role == ROLE_HOST) {
             int at_diff = top_is("Difficulty") && ui_stack_has("QuickPlaySelect") && !ui_stack_has("Extras");
-            g_block_input = at_diff;        // en la pantalla de dificultad mando yo: la × abre el reparto
-            if (at_diff) {
+            int in_qp = top_is("QuickPlaySelect") || at_diff;
+            int nav_wait = !in_qp || nm_on || macro_busy();
+            if (nav_wait) {
+                if (!pick_curtain) { pick_curtain = 1; pick_linked = 0; }
+                pick_hold = 0; pick_fade = 0;
+            }
+            g_block_input = at_diff || nav_wait || (pick_curtain && pick_hold < 8);
+            if (at_diff && !nav_wait) {
                 // el cursor de dificultad lo muevo yo a mano reenviando arriba/abajo
                 if (pressed & (PSP_CTRL_UP | PSP_CTRL_DOWN | PSP_CTRL_CIRCLE)) g_inject_make = pressed & (PSP_CTRL_UP | PSP_CTRL_DOWN | PSP_CTRL_CIRCLE);
                 if (pressed & PSP_CTRL_CROSS) {
@@ -4146,20 +4186,35 @@ void mp_frame(void) {
                     const char *n = song_short_name(song_hash);
                     set_song_name(song_hash, n ? n : "?");
                     setlist_force(song_hash);
+                    pick_curtain = 0; pick_hold = 0; pick_fade = 0;
                     phase = PH_SETUP; cursor = 0;
                     logf("mp: elegida %08x (%s) dif=%d", song_hash, song_name, difficulty);
                 }
             }
-            // Con sesión abierta el anfitrión solo puede estar eligiendo canción: si cae en el menú principal se le
-            // lleva a PARTIDA RÁPIDA, y en la lista ○ (atrás) y △ (lista de canciones del juego) no llegan al juego.
-            if (!macro_busy() && top_is("MainMenu")) {
-                static const Step m[] = { {M_SEL, 0}, {M_PRESS, PSP_CTRL_CROSS}, {M_DELAY, 60}, {M_END} };
+            // Con sesión abierta el anfitrión solo puede estar eligiendo canción: espera a que nm_frame termine de
+            // cerrar Options antes de lanzar la macro a PARTIDA RÁPIDA (evita ciclos perdidos y saltos visibles).
+            if (!macro_busy() && !nm_on && top_is("MainMenu")) {
+                static const Step m[] = { {M_SEL, 0}, {M_PRESS, PSP_CTRL_CROSS}, {M_DELAY, 30}, {M_END} };
                 macro_run(m);
             }
             if (top_is("QuickPlaySelect")) g_mask_buttons |= PSP_CTRL_CIRCLE | PSP_CTRL_TRIANGLE;
-            if (macro_busy() || top_is("MainMenu")) g_block_input = 1;
-            rb_topbar(ICON_DISC, 0xFFFFFFFF, "Elige canción y dificultad  (SELECT: salir)");
-            if (pressed & PSP_CTRL_SELECT) leave("salir");
+            if (in_qp) {
+                rb_topbar(ICON_DISC, 0xFFFFFFFF, "Elige canción y dificultad  (SELECT: salir)");
+            }
+            if (pick_curtain) {
+                if (nav_wait) {
+                    draw_host_transition(255);
+                } else if (pick_hold < 8) {
+                    pick_hold++;
+                    draw_host_transition(255);
+                } else if (pick_fade < 14) {
+                    pick_fade++;
+                    draw_host_transition(255 * (14 - pick_fade) / 14);
+                } else {
+                    pick_curtain = 0; pick_hold = 0; pick_fade = 0; pick_linked = 0;
+                }
+            }
+            if (!nav_wait && (pressed & PSP_CTRL_SELECT)) leave("salir");
         } else {
             g_block_input = 1;
             if (peer_valid && peer.start_rev != start_seen && (peer.phase == PH_LOAD || peer.phase == PH_HOLD)) {
