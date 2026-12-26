@@ -98,95 +98,106 @@ static void pr_open(int from_fail) {
 }
 static void pr_close(u32 btn) { pr_ui = 0; rel_mask |= btn | PSP_CTRL_CROSS | PSP_CTRL_CIRCLE; g_mask_buttons |= rel_mask; }
 
-// ---- dibujo ----
+// ---- dibujo (estética oficial Rock Band Unplugged en vivo) ----
 static void pr_draw_panel(void) {
-    char b[48], ta[8], tb[8];
-    int x = 52, y = 40, w = 376, h = 196, cx = 240;
-    panel_ico(x, y, w, h, ICON_CLOCK, "MODO PRÁCTICA");
+    char b[64], ta[8], tb[8];
+    int cx = 240, y = 34;
+    rbu_draw_popup_band(y, 204, "MODO PRÁCTICA");
     pr_ui_f++;
     // subtítulo
     if (pk_fail >= 0) {
         mini_snprintf(b, sizeof(b), "Fallaste en el %s", pr_mmss(ta, pk_fail));
-        int tw = ui_text_w(b) + 16;
-        ui_text(cx - tw / 2, y + 38, 0xFF4040FF, "●");
-        rb_text(cx - tw / 2 + 16, y + 38, C_DIM, b);
-    } else rb_textc(cx, y + 38, C_DIM, pr_state != PR_OFF ? "Cambia el tramo que repites" : "Elige el tramo a repetir");
-    // tiempos grandes (fuente de títulos) con flecha
+        int tw = rbu_fw(RF_LIST, b, 1, 1) + 14;
+        ui_circle(cx - tw / 2 + 4, y + 48, 4, C_WARN);
+        rbu_ftext_sh(RF_LIST, cx - tw / 2 + 14, y + 40, C_DIM, b, 1, 1);
+    } else {
+        rbu_ftextc(RF_LIST, cx, y + 40, C_DIM, pr_state != PR_OFF ? "Cambia el tramo que repites" : "Elige el tramo a repetir", 1, 1);
+    }
+    // tiempos grandes en tipografía oficial con flecha cian animada
     pr_mmss(ta, pk_a); pr_mmss(tb, pk_a + pk_len);
-    int wa = ui_title_w(ta, 1, 1), wb = ui_title_w(tb, 1, 1), gap = 34;
-    int tx = cx - (wa + gap + wb) / 2, ty = y + 54;
-    tt(tx, ty, T_GOLD, 0xFFFFFFFF, ta, 1, 1);
-    tt(tx + wa + gap, ty, T_GOLD, 0xFFFFFFFF, tb, 1, 1);
-    {   int ax = tx + wa + 8, ay = ty + 16, bob = wave8(50, 0) * 3 / 255;     // flecha: placa inclinada que respira
-        slant(ax + bob, ay - 4, 18, 8, 3, 0xFF30C8FF, 0xFF1060C0);
-        ui_quad(ax + 16 + bob, ay - 9, ax + 16 + bob, ay + 9, ax + 26 + bob, ay, ax + 26 + bob, ay, 0xFF30C8FF, 0xFF1060C0); }
-    mini_snprintf(b, sizeof(b), "%d segundos", pk_len);
-    {   int dw = ui_text_w(b) + 24;
-        slant(cx - dw / 2, y + 92, dw, 18, 5, 0xC0000000, 0xC0101010);
-        ui_textc(cx, y + 93, 0xFFE0E0E0, b); }
-    // línea de tiempo de la canción: carril oscuro, marcas cada 30 s, tramo dorado, fallo en rojo
-    int bx = x + 26, bw = w - 52, by = y + 124;
-    ui_rect(bx - 2, by - 2, bw + 4, 14, 0xFF0A0A0A);
-    ui_grad(bx, by, bw, 10, 0xFF282028, 0xFF141014);
+    int use_t = g_rf[RF_TITLE].tab != 0;
+    int wa = use_t ? rbu_fw(RF_TITLE, ta, 30, 39) : rbu_fw(RF_LARGE, ta, 26, 31);
+    int wb = use_t ? rbu_fw(RF_TITLE, tb, 30, 39) : rbu_fw(RF_LARGE, tb, 26, 31);
+    int gap = 36, tx = cx - (wa + gap + wb) / 2, ty = y + 60;
+    if (use_t) {
+        rbu_ftext_sh(RF_TITLE, tx, ty, C_GOLD, ta, 30, 39);
+        rbu_ftext_sh(RF_TITLE, tx + wa + gap, ty, C_GOLD, tb, 30, 39);
+    } else {
+        rbu_ftext_sh(RF_LARGE, tx, ty + 2, C_GOLD, ta, 26, 31);
+        rbu_ftext_sh(RF_LARGE, tx + wa + gap, ty + 2, C_GOLD, tb, 26, 31);
+    }
+    {
+        int ax = tx + wa + 6, ay = ty + 14, bob = wave8(50, 0) * 3 / 255;
+        ui_grad(ax + bob, ay - 3, 16, 6, C_CYAN, C_TEAL);
+        ui_quad(ax + 15 + bob, ay - 8, ax + 15 + bob, ay + 8, ax + 24 + bob, ay, ax + 24 + bob, ay, C_CYAN, C_TEAL);
+    }
+    mini_snprintf(b, sizeof(b), "%d SEGUNDOS", pk_len);
+    rbu_draw_swirl_box(cx - 64, y + 96, 128, 18, b);
+    // línea de tiempo de la canción
+    int bx = 76, bw = 328, by = y + 132;
+    ui_rect(bx - 2, by - 2, bw + 4, 14, 0xFF06080Au);
+    ui_grad(bx, by, bw, 10, 0xFF22282Eu, 0xFF101418u);
+    ui_rect(bx - 2, by - 2, bw + 4, 1, 0x7098A0A8u);
+    ui_rect(bx - 2, by + 11, bw + 4, 1, 0x7098A0A8u);
     if (pk_songlen > 0) {
-        for (int t = 30; t < pk_songlen; t += 30) ui_rect(bx + bw * t / pk_songlen, by + 2, 1, 6, 0x40FFFFFF);
+        for (int t = 30; t < pk_songlen; t += 30) ui_rect(bx + bw * t / pk_songlen, by + 2, 1, 6, 0x48FFFFFFu);
         int sx = bx + bw * pk_a / pk_songlen, sw = bw * pk_len / pk_songlen;
         if (sw < 4) sw = 4;
-        ui_grad(sx, by - 2, sw, 14, 0xFF60E8FF, 0xFF1878E0);
-        ui_rect(sx, by - 2, sw, 1, 0xC0FFFFFF);
-        ui_rect(sx - 1, by - 5, 2, 20, 0xFFFFFFFF); ui_rect(sx + sw - 1, by - 5, 2, 20, 0xFFFFFFFF);
+        ui_grad(sx, by - 2, sw, 14, C_CYAN, C_TEAL);
+        ui_rect(sx, by - 2, sw, 1, 0xD0FFFFFFu);
+        ui_rect(sx - 1, by - 5, 2, 20, 0xFFFFFFFFu); ui_rect(sx + sw - 1, by - 5, 2, 20, 0xFFFFFFFFu);
         if (pk_fail >= 0 && pk_fail <= pk_songlen) {
             int fx = bx + bw * pk_fail / pk_songlen;
-            ui_rect(fx, by - 3, 2, 16, 0xFF4040FF);
-            ui_text(fx - 5, by - 20, 0xFF4040FF, "▼");
+            ui_rect(fx, by - 3, 2, 16, C_WARN);
+            rbu_ftextc(RF_LIST, fx + 1, by - 18, C_WARN, "▼", 12, 16);
         }
-        ui_text(bx, by + 14, C_DIM, "0:00");
+        rbu_ftext_sh(RF_LIST, bx, by + 14, C_DIM, "0:00", 13, 16);
         pr_mmss(ta, pk_songlen);
-        ui_text(bx + bw - ui_text_w(ta), by + 14, C_DIM, ta);
+        rbu_ftext_sh(RF_LIST, bx + bw - rbu_fw(RF_LIST, ta, 13, 16), by + 14, C_DIM, ta, 13, 16);
     }
-    // controles
-    {   const char *c = "◄ ► Mover     ▲ ▼ Duración     L R Ajuste fino";
-        rb_textc(cx, y + 158, 0xFFE0E0E0, c); }
-    help(x + 20, 0, pr_state != PR_OFF ? "× Aplicar   ○ Seguir   START Salir de la práctica" : "× Empezar a practicar   ○ Volver");
+    // controles con iconos oficiales PlayStation
+    rbu_ftextc(RF_LIST, cx, y + 170, 0xFFDCE2E6u, "◄ ► MOVER     ▲ ▼ DURACIÓN     " BTN_L " " BTN_R " AJUSTE FINO", 7, 8);
+    rbu_draw_helpbar("○ VOLVER",
+                     pr_state != PR_OFF ? BTN_START " SALIR DE PRÁCTICA" : "",
+                     pr_state != PR_OFF ? "× APLICAR" : "× PRACTICAR");
 }
 
 static void pr_draw_curtain(void) {
     char b[32], t[8];
-    ui_grad(0, 0, 480, 272, 0xFF140D06, 0xFF080503);
-    rbu_damask(0, 0, 480, 272);
-    int w = 260, x = 240 - w / 2, y = 84;
-    slant_edge(x, y, w, 28, 0, C_TEAL_HI, C_TEAL_DARK, C_TEAL_DEEP);
-    ui_icon(x + 14, y + 5, 18, ICON_CLOCK, C_CYAN);
-    tt(x + 40, tty(y, 28, 5, 8), T_CHROME, 0xFFFFFFFF, "MODO PRÁCTICA", 5, 8);
-    rb_textc(240, 128, C_DIM, "Volviendo a");
+    rbu_draw_screen_bg();
+    if (g_rt[RT_HELP_PAT].pix) rbu_tile(RT_HELP_PAT, 0, 0, 480, 272, 64, 32, 0x1E605848u);
+    rbu_draw_popup_band(76, 120, "MODO PRÁCTICA");
+    rbu_ftextc(RF_LIST, 240, 118, C_DIM, "Volviendo al tramo", 1, 1);
     pr_mmss(t, pr_a);
-    ttc(240, 142, T_GOLD, 0xFFFFFFFF, t, 1, 1);
+    if (g_rf[RF_TITLE].tab) rbu_ftextc(RF_TITLE, 240, 134, C_GOLD, t, 30, 39);
+    else rbu_ftextc(RF_LARGE, 240, 136, C_GOLD, t, 26, 31);
     mini_snprintf(b, sizeof(b), "Vuelta %d", pr_loops + 1);
-    rb_textc(240, 184, C_DIM, b);
-    for (int i = 0; i < 3; i++)
-        ui_circle(228 + i * 12, 212, 3, mixc(0x40FFFFFF, C_CYAN, wave8(45, -i * 15)));
+    rbu_ftextc(RF_LIST, 240, 170, 0xFFDCE2E6u, b, 1, 1);
+    rbu_draw_helpbar("", "PREPARANDO TRAMO DE PRÁCTICA...", "");
 }
 
 static void pr_draw_hud(void) {
     char seg[24], ta[8], tb[8], lp[16];
     mini_snprintf(seg, sizeof(seg), "%s - %s", pr_mmss(ta, pr_a), pr_mmss(tb, pr_b));
     mini_snprintf(lp, sizeof(lp), "Vuelta %d", pr_loops + 1);
-    int w2 = ui_text_w(seg), w3 = ui_text_w(lp), wk = ui_text_w("SELECT");
-    int w = 30 + w2 + 14 + w3 + 14 + wk + 16;
+    int w2 = rbu_fw(RF_LIST, seg, 13, 16), w3 = rbu_fw(RF_LIST, lp, 13, 16), wk = rbu_fw(RF_LIST, "SELECT", 13, 16);
+    int w = 28 + w2 + 12 + w3 + 12 + wk + 16;
     int x = 240 - w / 2, y = 4;
-    slant_edge(x, y, w, 22, 0, C_FRAME, 0xE81A1108, 0xE80A0603);
-    ui_icon(x + 8, y + 3, 16, ICON_CLOCK, C_CYAN);
-    int tx = x + 28;
-    rb_text(tx, y + 3, C_GOLD, seg); tx += w2 + 14;
-    rb_text(tx, y + 3, C_DIM, lp); tx += w3 + 14;
-    ui_rect(tx - 4, y + 3, wk + 8, 16, C_TEAL_DARK);
-    ui_text(tx, y + 3, 0xFFFFFFFF, "SELECT");
-    // progreso dentro del tramo
-    int s = pa_song_samples() / (PR_RATE / 10), a10 = pr_a * 10, b10 = pr_b * 10, pw = w - 20, done = 0;
+    ui_rect(x, y, w, 22, 0xE6070A0Du);
+    if (g_rt[RT_HELP_PAT].pix) rbu_tile(RT_HELP_PAT, x, y, w, 22, 64, 32, 0x26686050u);
+    ui_rect(x, y, w, 1, 0x90A8B0B8u);
+    ui_rect(x, y + 21, w, 1, 0x70606870u);
+    ui_icon(x + 6, y + 3, 15, ICON_CLOCK, C_CYAN);
+    int tx = x + 25;
+    rbu_ftext_sh(RF_LIST, tx, y + 2, C_GOLD, seg, 13, 16); tx += w2 + 12;
+    rbu_ftext_sh(RF_LIST, tx, y + 2, C_DIM, lp, 13, 16); tx += w3 + 12;
+    ui_rect(tx - 4, y + 3, wk + 8, 14, C_TEAL_DARK);
+    rbu_ftext(RF_LIST, tx, y + 2, 0xFFFFFFFFu, "SELECT", 13, 16);
+    int s = pa_song_samples() / (PR_RATE / 10), a10 = pr_a * 10, b10 = pr_b * 10, pw = w - 16, done = 0;
     if (b10 > a10 && s > a10) done = (s - a10) * pw / (b10 - a10);
     if (done > pw) done = pw;
-    ui_rect(x + 10, y + 21, pw, 2, 0x40FFFFFF);
-    if (done > 0) ui_rect(x + 10, y + 21, done, 2, C_GOLD);
+    ui_rect(x + 8, y + 20, pw, 2, 0x40FFFFFFu);
+    if (done > 0) ui_rect(x + 8, y + 20, done, 2, C_GOLD);
 }
 
 // ---- una vez por fotograma, solo sin sesión (phase == PH_OFF) ----
