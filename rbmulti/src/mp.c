@@ -1087,25 +1087,73 @@ static void draw_link(void) {
     help(0, 0, "○ CANCELAR");
 }
 
-// Telón oficial de transición para el anfitrión (oculta el paso interno Options -> MainMenu -> QuickPlaySelect)
+// Telón oficial de transición para el anfitrión (oculta el paso interno Options -> MainMenu -> Loading -> QuickPlaySelect)
+// Cuando el juego ya entra en su propia pantalla nativa Loading, conserva el mismo damasco y cenefa oficiales
+// (con la fuente gótica y de cuerpo de Loading) para que jamás se pierda el diseño ni parpadee ningún fallback.
 static void draw_host_transition(int alpha) {
     if (alpha <= 0) return;
     if (alpha >= 250) {
-        // Fondo completamente opaco: nada de Options ni MainMenu ni el cursor saltando se ve detrás
+        // Si en algún fotograma puntual la pila está cambiando y no hay texturas oficiales aún, telón negro limpio
+        if (!g_rt[RT_HELP_PAT].pix && !g_rf[RF_LIST].tab) {
+            ui_rect(0, 0, 480, 272, 0xFF050709u);
+            return;
+        }
+        // Fondo completamente opaco con damasco sutil y tentáculos a la derecha
         rbu_draw_screen_bg();
-        if (g_rt[RT_HELP_PAT].pix) rbu_tile(RT_HELP_PAT, 0, 0, 480, 272, 64, 32, 0x1A605848u);
-        rbu_draw_popup_band(68, 144, "ANFITRIÓN");
-        int sp = wave8(48, 0) >> 5;
-        ui_circle(116, 146, 22, 0xFF1D140Au);
-        if (!rbu_icon_glyph(96, 126, 40, 0x043F, 0xFFFFFFFFu))
-            ui_icon(96, 126, 40, ICON_DISC, mixc(C_TEAL, C_TEAL_HI, wave8(48, 0)));
-        ui_rect(115 + (sp < 4 ? sp : 7 - sp) - 2, 126, 2, 8, 0xA0FFFFFFu);
-        rbu_ftext_sh(RF_LARGE, 152, 118, C_OK, pick_linked ? "¡CONECTADO!" : "MULTIJUGADOR", 20, 31);
+        if (g_rt[RT_HELP_PAT].pix) rbu_tile(RT_HELP_PAT, 0, 0, 480, 272, 64, 32, 0x1E605848u);
+        if (g_rt[RT_TENTACLES].pix) {
+            rbu_tex(RT_TENTACLES, 412, 0, 72, 272, 0xC8FFFFFFu, 1, 1);
+        }
+        if (g_rt[RT_WING].pix) {
+            rbu_tex(RT_WING, 336, 10, 120, 56, 0x50D0E4ECu, 0, 0);
+        }
+        // Banda central oficial estilo Loading / ConfirmationPopup
+        {
+            const int by = 84, bh = 104;
+            ui_rect(0, 0, 480, by, 0x44000000u);
+            ui_rect(0, by + bh, 480, 272 - (by + bh), 0x44000000u);
+            ui_rect(0, by, 480, bh, 0xF2080A0Du);
+            if (g_rt[RT_HELP_PAT].pix) rbu_tile(RT_HELP_PAT, 0, by, 480, bh, 64, 32, 0x30746C58u);
+            ui_grad(0, by, 480, 14, 0x80000000u, 0x00000000u);
+            ui_grad(0, by + bh - 14, 480, 14, 0x00000000u, 0x80000000u);
+            int trim = g_rt[RT_POPUP_TRIM].pix ? RT_POPUP_TRIM : (g_rt[RT_TOP_PAT].pix ? RT_TOP_PAT : RT_HELP_TRIM);
+            if (g_rt[trim].pix) {
+                int th = (trim == RT_HELP_TRIM) ? 8 : 12;
+                rbu_trim_h(trim, 0, by - th / 2, 480, th, 0xE8D0C8BCu);
+                rbu_trim_h(trim, 0, by + bh - th / 2, 480, th, 0xE8D0C8BCu);
+            }
+        }
+        // Tigre/León oficial de Rock Band Unplugged en primer plano a la izquierda con ojos dorados latiendo
+        int has_tiger = g_rt[RT_TIGER1].pix != 0;
+        if (has_tiger) {
+            rbu_tex(RT_TIGER1, -4, 4, 128, 256, 0xF8FFFFFFu, 0, 0);
+            if (g_rt[RT_TIGER2].pix) rbu_tex(RT_TIGER2, 124, 4, 64, 128, 0xF8FFFFFFu, 0, 0);
+            if (g_rt[RT_TIGER_EYE].pix) {
+                u32 ea = (u32)(90 + (wave8(48, 0) * 165) / 255) << 24;
+                rbu_tex(RT_TIGER_EYE, 74, 99, 14, 14, ea | 0x00FFFFFFu, 0, 0);
+                rbu_tex(RT_TIGER_EYE, 100, 107, 14, 14, ea | 0x00FFFFFFu, 0, 0);
+            }
+        }
+        int tx = has_tiger ? 196 : 168;
+        if (!has_tiger) {
+            int sp = wave8(48, 0) >> 5;
+            ui_circle(136, 136, 20, 0xFF1D140Au);
+            if (!rbu_icon_glyph(118, 118, 36, 0x043F, 0xFFFFFFFFu))
+                ui_icon(118, 118, 36, ICON_DISC, mixc(C_TEAL, C_TEAL_HI, wave8(48, 0)));
+            ui_rect(135 + (sp < 4 ? sp : 7 - sp) - 2, 118, 2, 8, 0xA0FFFFFFu);
+        }
+        if (g_rf[RF_TITLE].tab) {
+            rbu_ftext_sh(RF_TITLE, tx, 108, C_OK, pick_linked ? "¡CONECTADO!" : "MULTIJUGADOR", 24, 39);
+        } else {
+            rbu_ftext_sh(RF_LARGE, tx, 112, C_OK, pick_linked ? "¡CONECTADO!" : "MULTIJUGADOR", 22, 31);
+        }
         static const char *dots[4] = {"", ".", "..", "..."};
         char msg[64];
         mini_snprintf(msg, sizeof(msg), "Abriendo selección de canciones%s", dots[(frame / 16) & 3]);
-        rb_text(154, 146, 0xFFEAECEEu, msg);
-        rbu_draw_helpbar("", "PREPARANDO LISTA DE CANCIONES", "");
+        if (g_rf[RF_MED].tab) rbu_ftext_sh(RF_MED, tx + 2, 142, 0xFFEAECEEu, msg, 7, 8);
+        else rb_text(tx + 2, 142, 0xFFEAECEEu, msg);
+        // Pie de barra oficial (si Loading está activo, usa la misma estética limpia sin icono faltante)
+        rbu_draw_helpbar("", top_is("Loading") ? "CARGANDO LISTA DE CANCIONES..." : "PREPARANDO LISTA DE CANCIONES", "");
     } else {
         // Fundido suave hacia QuickPlaySelect ya cargado debajo
         u32 a = (u32)alpha << 24;

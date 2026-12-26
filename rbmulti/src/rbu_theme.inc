@@ -23,6 +23,7 @@ enum {
     RT_SWIRL, RT_SB_END, RT_SB_MID, RT_WT_TOP1, RT_WT_TOP2,
     RT_B0001, RT_B002, RT_SPIT2, RT_DIRT, RT_FINELINES,
     RT_POPUP_TRIM,
+    RT_TIGER1, RT_TIGER2, RT_TIGER_EYE, RT_WING,
     RT_N
 };
 
@@ -43,7 +44,7 @@ enum {
 
 static RbuTex  g_rt[RT_N];
 static RbuFont g_rf[RF_N];
-static u32 rbu_m_hb, rbu_m_mm, rbu_m_qp, rbu_m_df, rbu_m_cp;
+static u32 rbu_m_hb, rbu_m_mm, rbu_m_qp, rbu_m_df, rbu_m_cp, rbu_m_ld;
 
 static int rbu_read_tex(u32 t, RbuTex *out) {
     memset(out, 0, sizeof(*out));
@@ -102,24 +103,60 @@ static void rbu_theme_sync(void) {
     u32 qp = ui_menu_ptr("QuickPlaySelect");
     u32 df = ui_menu_ptr("Difficulty");
     u32 cp = ui_menu_ptr("ConfirmationPopup");
+    u32 ld = ui_menu_ptr("Loading");
 
-    if (hb != rbu_m_hb) {
+    int ch_hb = (hb != rbu_m_hb), ch_ld = (ld != rbu_m_ld), ch_cp = (cp != rbu_m_cp);
+    int ch_mm = (mm != rbu_m_mm), ch_qp = (qp != rbu_m_qp), ch_df = (df != rbu_m_df);
+
+    if (ch_hb || ch_ld) {
         rbu_m_hb = hb;
-        rbu_node_tex(hb, "help_pattern", &g_rt[RT_HELP_PAT]);
-        rbu_node_tex(hb, "help_trim", &g_rt[RT_HELP_TRIM]);
-        rbu_node_tex(hb, "smoothBorder", &g_rt[RT_SMOOTH]);
-        rbu_node_font(hb, "helpText1_C", &g_rf[RF_LIST]);
-        rbu_node_font(hb, "dotdotdot", &g_rf[RF_BTN]);
+        if (hb) {
+            rbu_node_tex(hb, "help_pattern", &g_rt[RT_HELP_PAT]);
+            rbu_node_tex(hb, "help_trim", &g_rt[RT_HELP_TRIM]);
+            rbu_node_tex(hb, "smoothBorder", &g_rt[RT_SMOOTH]);
+            rbu_node_font(hb, "helpText1_C", &g_rf[RF_LIST]);
+            rbu_node_font(hb, "dotdotdot", &g_rf[RF_BTN]);
+        } else if (ld) {
+            // Durante la pantalla nativa Loading, HelpBar sale de la pila pero Loading tiene damasco, cenefa y fuentes oficiales
+            rbu_node_tex(ld, "help_pattern", &g_rt[RT_HELP_PAT]);
+            rbu_node_tex(ld, "popup_trim", &g_rt[RT_HELP_TRIM]);
+            rbu_node_tex(ld, "smoothBorder_2", &g_rt[RT_SMOOTH]);
+            rbu_node_font(ld, "please_wait", &g_rf[RF_LIST]);
+            memset(&g_rf[RF_BTN], 0, sizeof(g_rf[RF_BTN]));
+        } else {
+            memset(&g_rt[RT_HELP_PAT], 0, sizeof(RbuTex));
+            memset(&g_rt[RT_HELP_TRIM], 0, sizeof(RbuTex));
+            memset(&g_rt[RT_SMOOTH], 0, sizeof(RbuTex));
+            memset(&g_rf[RF_LIST], 0, sizeof(RbuFont));
+            memset(&g_rf[RF_BTN], 0, sizeof(RbuFont));
+        }
     }
-    if (mm != rbu_m_mm) {
+    if (ch_mm || ch_ld) {
         rbu_m_mm = mm;
-        rbu_node_tex(mm, "start_tentacles", &g_rt[RT_TENTACLES]);
-        rbu_node_tex(mm, "main_topPattern", &g_rt[RT_TOP_PAT]);
-        rbu_node_tex(mm, "main_highlight", &g_rt[RT_MAIN_HL]);
-        rbu_node_tex(mm, "main_backrow01", &g_rt[RT_BACKROW]);
-        rbu_node_font(mm, "QuickPlay", &g_rf[RF_LARGE]);
+        if (mm) {
+            rbu_node_tex(mm, "start_tentacles", &g_rt[RT_TENTACLES]);
+            rbu_node_tex(mm, "main_topPattern", &g_rt[RT_TOP_PAT]);
+            rbu_node_tex(mm, "main_highlight", &g_rt[RT_MAIN_HL]);
+            rbu_node_tex(mm, "main_backrow01", &g_rt[RT_BACKROW]);
+            rbu_node_tex(mm, "main_tiger1", &g_rt[RT_TIGER1]);
+            rbu_node_tex(mm, "main_tiger2", &g_rt[RT_TIGER2]);
+            rbu_node_tex(mm, "main_tigerEyeLT", &g_rt[RT_TIGER_EYE]);
+            rbu_node_tex(mm, "main_logoWing", &g_rt[RT_WING]);
+            rbu_node_font(mm, "QuickPlay", &g_rf[RF_LARGE]);
+        } else {
+            memset(&g_rt[RT_TENTACLES], 0, sizeof(RbuTex));
+            memset(&g_rt[RT_TOP_PAT], 0, sizeof(RbuTex));
+            memset(&g_rt[RT_MAIN_HL], 0, sizeof(RbuTex));
+            memset(&g_rt[RT_BACKROW], 0, sizeof(RbuTex));
+            memset(&g_rt[RT_TIGER1], 0, sizeof(RbuTex));
+            memset(&g_rt[RT_TIGER2], 0, sizeof(RbuTex));
+            memset(&g_rt[RT_TIGER_EYE], 0, sizeof(RbuTex));
+            memset(&g_rt[RT_WING], 0, sizeof(RbuTex));
+            if (ld) rbu_node_font(ld, "Loading", &g_rf[RF_LARGE]);
+            else memset(&g_rf[RF_LARGE], 0, sizeof(RbuFont));
+        }
     }
-    if (qp != rbu_m_qp) {
+    if (ch_qp || ch_ld) {
         rbu_m_qp = qp;
         rbu_node_tex(qp, "quick_bannerPattern", &g_rt[RT_BANNER_PAT]);
         rbu_node_tex(qp, "quick_bannerCorner_2", &g_rt[RT_CORNER_R]);
@@ -135,18 +172,24 @@ static void rbu_theme_sync(void) {
         rbu_node_tex(qp, "quick_spit2", &g_rt[RT_SPIT2]);
         rbu_node_tex(qp, "wt_SongSelectDirt04", &g_rt[RT_DIRT]);
         rbu_node_tex(qp, "quick_finelines", &g_rt[RT_FINELINES]);
-        rbu_node_font(qp, "SelectedSongName2", &g_rf[RF_MED]);
+        if (qp) rbu_node_font(qp, "SelectedSongName2", &g_rf[RF_MED]);
+        else if (ld) rbu_node_font(ld, "please_wait", &g_rf[RF_MED]);
+        else memset(&g_rf[RF_MED], 0, sizeof(RbuFont));
         rbu_node_font(qp, "Star1", &g_rf[RF_ICON]);
     }
-    if (cp != rbu_m_cp) {
+    if (ch_cp || ch_ld) {
         rbu_m_cp = cp;
-        rbu_node_tex(cp, "popup_trim", &g_rt[RT_POPUP_TRIM]);
+        if (cp) rbu_node_tex(cp, "popup_trim", &g_rt[RT_POPUP_TRIM]);
+        else if (ld) rbu_node_tex(ld, "popup_trim", &g_rt[RT_POPUP_TRIM]);
+        else memset(&g_rt[RT_POPUP_TRIM], 0, sizeof(RbuTex));
     }
-    if (df != rbu_m_df || qp == rbu_m_qp) {
-        if (df != rbu_m_df) rbu_m_df = df;
-        // Fuente gótica oficial de títulos: primero QuickPlaySelect, luego Difficulty, luego ConfirmationPopup
+    if (ch_df || ch_qp || ch_cp || ch_ld) {
+        rbu_m_df = df;
+        rbu_m_ld = ld;
+        // Fuente gótica oficial de títulos: QuickPlaySelect, Difficulty, Loading o ConfirmationPopup
         if (qp) rbu_node_font(qp, "Title_SelectSong", &g_rf[RF_TITLE]);
         else if (df) rbu_node_font(df, "Title_Difficulty", &g_rf[RF_TITLE]);
+        else if (ld) rbu_node_font(ld, "Loading", &g_rf[RF_TITLE]);
         else if (cp) rbu_node_font(cp, "popup_title", &g_rf[RF_TITLE]);
         else memset(&g_rf[RF_TITLE], 0, sizeof(g_rf[RF_TITLE]));
     }
