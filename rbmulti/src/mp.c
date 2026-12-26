@@ -1573,28 +1573,28 @@ static void draw_hold(void) {
     rbu_draw_helpbar("", "SINCRONIZANDO CON TU COMPAÑERO", "");
 }
 
+static u32 pm_menu;                  // PauseMenu nativo parcheado durante PH_PAUSE (0 si no activo)
 static void draw_pause(void) {
-    static const char *opt[3] = {"REANUDAR", "CONTROLES", "ABANDONAR LA CANCIÓN"};
-    static const int ico[3] = {ICON_NOTE, ICON_PAD, ICON_SKULL};
     int wait = peer_valid && (peer.flags & PF_CONTROLS);              // el compañero está en CONTROLES: hay que esperarle
-    rbu_draw_popup_band(56, 162, "PAUSA");
-    if (resume_frames >= 0) {
-        if (g_rf[RF_TITLE].tab) rbu_ftextc(RF_TITLE, 240, 122, C_OK, "REANUDANDO...", 24, 39);
-        else rbu_ftextc(RF_LARGE, 240, 124, C_OK, "REANUDANDO...", 22, 31);
-        rbu_draw_helpbar("", "VOLVIENDO A LA CANCIÓN", "");
+    if (top_is("PauseMenu") && pm_menu) {
+        // Pausa nativa integrada: el propio PauseMenu del juego muestra EN PAUSA + 3 filas oficiales + HelpBar oficial
+        if (resume_frames >= 0) {
+            if (g_rf[RF_TITLE].tab) rbu_ftextc(RF_TITLE, 240, 180, C_OK, "REANUDANDO...", 22, 39);
+            else rbu_ftextc(RF_LARGE, 240, 182, C_OK, "REANUDANDO...", 20, 31);
+        } else if (wait) {
+            const char *wmsg = role == ROLE_HOST ? "P2 está cambiando los controles..." : "P1 está cambiando los controles...";
+            rbu_ftextc(RF_LIST, 240, 196, C_GOLD, wmsg, 1, 1);
+        } else {
+            const char *tag = versus ? "MULTIJUGADOR  ·  VERSUS" : "MULTIJUGADOR  ·  COOP";
+            rbu_ftextc(RF_LIST, 240, 198, 0xB89EB2BCu, tag, 13, 16);
+        }
         return;
     }
-    for (int i = 0; i < 3; i++) {
-        int y = 102 + i * 32, sel = i == cursor, off = i == 0 && wait;
-        if (sel) rbu_draw_highlight(96, y - 4, 288, 26);
-        u32 ic = off ? 0xFF565E66u : sel ? (i == 2 ? C_WARN : C_CYAN) : 0xFF88929Au;
-        u32 tc = off ? 0xFF666E76u : sel ? (i == 2 ? C_WARN : 0xFFFFFFFFu) : 0xFFD0D4D8u;
-        ui_icon(118, y - 1, 20, ico[i], ic);
-        rbu_ftext_sh(RF_LARGE, 148, y - 2, tc, opt[i], 19, 31);
+    // Breve espera antes de que aparezca PauseMenu en la pila (sin parpadear un popup ajeno)
+    if (resume_frames >= 0) {
+        rbu_draw_popup_band(84, 104, "PAUSA");
+        rbu_ftextc(RF_LARGE, 240, 132, C_OK, "REANUDANDO...", 20, 31);
     }
-    rbu_draw_helpbar("× ELEGIR",
-                     wait ? (role == ROLE_HOST ? "P2 ESTÁ EN CONTROLES..." : "P1 ESTÁ EN CONTROLES...") : "",
-                     "▲▼ MOVER");
 }
 
 // ---- HUD propio durante la canción: multiplicador x20 y estrellas de diamante ----
@@ -4174,6 +4174,76 @@ void mp_watchdog(void) {
 #include "neon.inc"
 #include "intro.inc"
 
+// ---- Integración nativa del PauseMenu oficial del juego durante PH_PAUSE ----
+// Sustituye en vivo las 7 filas del menú de pausa del juego por las 3 filas del multijugador
+// (REANUDAR / CONTROLES / ABANDONAR usando los textos localizados oficiales del juego), oculta las 4 sobrantes
+// y aplica el resaltado amarillo oficial (#FFE401) al cursor sin tapar EN PAUSA ni sus tentáculos.
+static const char *const PM_NODES[7] = {
+    "resume", "restart", "changeDifficulty",
+    "controls", "audioSetting", "otherOptions", "quit"
+};
+static const u32 PM_ORIG_TXT[7] = { 0x291, 0x292, 0x298, 0x26C, 0x26D, 0x26E, 0x297 };
+static const u32 PM_MP_TXT[3]   = { 0x291, 0x26C, 0x297 };   // REANUDAR, CONTROLES, ABANDONAR
+static u32 pm_lbl[7];
+static int pm_k;
+
+static void pm_native_restore(u32 cur_pm) {
+    if (!pm_menu) return;
+    if (cur_pm == pm_menu) {
+        for (int i = 0; i < 7; i++) {
+            if (!pm_lbl[i]) continue;
+            const char *orig = (const char *)nm_txt(PM_ORIG_TXT[i]);
+            if (orig) nm_set(pm_lbl[i], orig);
+            RF(pm_lbl[i] + 0x9C) = 1.0f;
+        }
+    }
+    pm_menu = 0; pm_k = 0;
+    for (int i = 0; i < 7; i++) pm_lbl[i] = 0;
+}
+
+static void pm_native_tick(void) {
+    u32 pm = ui_menu_ptr("PauseMenu");
+    if (pm_menu && pm != pm_menu) {
+        pm_menu = 0; pm_k = 0;
+        for (int i = 0; i < 7; i++) pm_lbl[i] = 0;
+    }
+    int active = (phase == PH_PAUSE && !pc_st && top_is("PauseMenu") && pm != 0);
+    if (!active) {
+        // Al entrar en CONTROLES, volver a jugar o salir a solitario restauramos los 7 textos originales.
+        // En PH_END mientras mac_abandon camina a la fila 6 dejamos ocultas las filas sobrantes para evitar parpadeos.
+        if (pm_menu && (phase == PH_OFF || phase == PH_PLAY || pc_st != 0)) pm_native_restore(pm);
+        return;
+    }
+    if (pm != pm_menu) {
+        pm_menu = pm; pm_k = 0;
+        for (int i = 0; i < 7; i++) pm_lbl[i] = nm_label("PauseMenu", PM_NODES[i]);
+    }
+    int k = pm_k++;
+    if (k == 0 || k == 1 || k == 5 || k == 15 || k == 30) {
+        for (int i = 0; i < 3; i++) {
+            const char *txt = (const char *)nm_txt(PM_MP_TXT[i]);
+            if (pm_lbl[i] && txt) nm_set(pm_lbl[i], txt);
+        }
+        for (int i = 3; i < 7; i++) {
+            if (pm_lbl[i]) nm_set(pm_lbl[i], "");
+        }
+    }
+    int wait = peer_valid && (peer.flags & PF_CONTROLS);
+    for (int i = 0; i < 3; i++) {
+        u32 n = pm_lbl[i];
+        if (!n) continue;
+        int off = (i == 0 && wait);
+        int sel = (resume_frames < 0 && i == cursor && !off);
+        RF(n + 0x90) = sel ? 1.0f : off ? 0.44f : 0.839f;
+        RF(n + 0x94) = sel ? 0.894f : off ? 0.46f : 0.839f;
+        RF(n + 0x98) = sel ? 0.004f : off ? 0.49f : 0.839f;
+        RF(n + 0x9C) = off ? 0.55f : 1.0f;
+    }
+    for (int i = 3; i < 7; i++) {
+        if (pm_lbl[i]) RF(pm_lbl[i] + 0x9C) = 0.0f;
+    }
+}
+
 void mp_frame(void) {
     frame++;
     mp_debug_poll();
@@ -4186,6 +4256,7 @@ void mp_frame(void) {
     menu_native_tick();
     dia_list_tick();
     pr_text_tick(phase == PH_OFF && pa_ok);    // «PRÁCTICA» en la pantalla de canción fallada
+    pm_native_tick();
 
     // red
     if (role != ROLE_NONE && g_net_state == NET_READY) {
@@ -4633,12 +4704,14 @@ void mp_frame(void) {
         if (resume_frames < 0) {
             if (pressed & PSP_CTRL_UP) cursor = (cursor + 2) % 3;
             if (pressed & PSP_CTRL_DOWN) cursor = (cursor + 1) % 3;
-            if ((pressed & PSP_CTRL_CROSS) && cursor == 1) {
+            if ((pressed & PSP_CTRL_CIRCLE) && !(wait || pc_home)) {
+                cmd = CMD_RESUME; cmd_rev++; do_cmd(cmd);
+            } else if ((pressed & PSP_CTRL_CROSS) && cursor == 1) {
                 if (top_is("PauseMenu") && !macro_busy()) { pc_st = 1; macro_run(mac_controls); break; }
             } else if ((pressed & PSP_CTRL_CROSS) && !(cursor == 0 && (wait || pc_home))) { cmd = cursor ? CMD_ABANDON : CMD_RESUME; cmd_rev++; do_cmd(cmd); }
             else if (peer_valid && peer.cmd_rev != cmd_seen) { cmd_seen = peer.cmd_rev; do_cmd(peer.cmd); }
         }
-        if (phase == PH_PAUSE) { tick_resume(); draw_pause(); }
+        if (phase == PH_PAUSE) { pm_native_tick(); tick_resume(); draw_pause(); }
         break;
     }
 
