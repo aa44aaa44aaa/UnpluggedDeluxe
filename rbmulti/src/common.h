@@ -200,6 +200,12 @@ void ui_icon(int x, int y, int size, int id, u32 abgr);   // ids: ICON_* de icon
 void ui_game_tex32(int x, int y, int size, u32 pix, u32 pal, u32 abgr);   // textura 32x32 CLUT4 del juego
 void ui_game_tex(int x, int y, int w, int h, int u0, int v0, int u1, int v1, u32 pix, u32 pal, int tw_log2, int th_log2,
                  int bits, int swz, u32 abgr);
+void ui_game_tex_bind(u32 pix, u32 pal, int tw_log2, int th_log2, int bits, int swz, int linear);
+void ui_game_tex_spr(int x, int y, int w, int h, int u0, int v0, int u1, int v1, u32 abgr);
+void ui_game_tex_spr_begin(void);
+void ui_game_tex_spr_add(int x, int y, int w, int h, int u0, int v0, int u1, int v1, u32 abgr);
+void ui_game_tex_spr_end(void);
+void ui_game_tex_quad(const short xy[8], const short uv[8], u32 abgr);
 void ui_flush(const void *p, int n);
 int ui_text_sc(int x, int y, u32 abgr, const char *s, int num, int den);   // texto escalado num/den
 int ui_text_sc_w(const char *s, int num, int den);

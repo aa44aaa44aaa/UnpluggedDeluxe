@@ -36,8 +36,8 @@ Suite completa para **Rock Band Unplugged** (`ULUS10418`, ISO USA con CRC32 `FC1
 
 ### Novedades y Mejoras (`v2.8.0`)
 
-- **Interfaz Multijugador y Modo Práctica Rediseñada al Estilo Nativo de Rock Band Unplugged (`v2.8.0`):**
-  - Todos los paneles de `rbmulti` (Anfitrión/Invitado, ¡Conectado!, barra superior en Selección de Canción, Reparto de la Banda, Editor de Efectos del Caos, Resumen COOP/VERSUS, Ayuda y cortina/HUD de Práctica) fueron rediseñados para integrarse visualmente con el juego original: fondo damasco azul-petróleo oscuro, encabezados teal con filigrana ornamental, barras de selección oliva-dorado, íconos enmarcados y barra inferior nativa de controles PlayStation.
+- **Interfaz Multijugador Oficial en Vivo (Gráficos y Tipografías Reales de Rock Band Unplugged desde RAM) (`v2.8.0`):**
+  - Nuevo motor de tema en tiempo real ([rbu_theme.inc](rbmulti/src/rbu_theme.inc)) que lee **directamente desde la RAM del juego** las texturas oficiales (tentáculos azul-petróleo, damasco de `QuickPlaySelect`, esquinas florales, cenefas de encaje, caja de contador con filigranas, barra de desplazamiento metálica, cintas barrocas y diálogos `ConfirmationPopup`) y las **fuentes tipográficas oficiales** (título gótico Rock Band, lista condensada, barra de ayuda e iconos oficiales de botones PlayStation `○ × △ □ ◀ ▶ L R`), **sin redistribuir activos del juego ni consumir RAM estática adicional en PSP real**.
   - Corrige además el solapamiento del título nativo `MULTIJUGADOR` en la versión USA `ULUS10418`.
 
 - **Logo Animado en Neón-Cian `UNPLUGGED ⚡ DELUXE` en Pantalla de Inicio y Menú Principal (`v2.8.0`):**
@@ -234,8 +234,8 @@ All-in-one suite for **Rock Band Unplugged** (`ULUS10418`, US ISO CRC32 `FC17DAF
 
 ### What's New & Improved (`v2.8.0`)
 
-- **Native Rock Band Unplugged UI Redesign for Multiplayer & Practice Panels (`v2.8.0`):**
-  - Redesigned every `rbmulti` screen (Host/Guest link dialogs, Connected status, Song Select top bar, Band Setup COOP/VERSUS, Chaos Effects Editor, Post-Song Summary, Help, and Practice HUD/curtain) to match the stock Rock Band Unplugged look: midnight-teal damask panels, ocean-teal filigree headers, olive-gold selection bars, clean framed badges, and native PlayStation bottom prompt bars.
+- **Authentic In-RAM Official Rock Band Unplugged Multiplayer UI (Live Official Graphics & Fonts) (`v2.8.0`):**
+  - New runtime theme engine ([rbu_theme.inc](rbmulti/src/rbu_theme.inc)) reads the game's own official textures directly from PSP RAM (teal tentacles, `QuickPlaySelect` damask panels, blue floral corners, lace trim borders, ornate swirl counter boxes, metallic scrollbar pillar, baroque ribbons, and `ConfirmationPopup` dialog bands) alongside the **official game fonts** (gothic Rock Band header font, condensed list font, help bar font, and official PlayStation button glyphs `○ × △ □ ◀ ▶ L R`) — **zero redistributed game assets and zero extra static RAM overhead on real PSP**.
   - Also fixes the USA `ULUS10418` native `MULTIJUGADOR` header overlap animation.
 
 - **Animated Neon-Cyan `UNPLUGGED ⚡ DELUXE` In-Game Logo on Title & Main Menu (`v2.8.0`):**

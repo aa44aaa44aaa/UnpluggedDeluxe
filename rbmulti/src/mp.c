@@ -706,7 +706,9 @@ static int first_own_track(void) {
     return 2;
 }
 
-// ---- dibujo (estilo nativo Rock Band Unplugged: damasco azul-petróleo, filigrana, barra oliva-oro) ----
+#include "rbu_theme.inc"
+
+// ---- dibujo (estilo oficial en vivo Rock Band Unplugged: texturas y fuentes reales del juego) ----
 #define C_BG        0xF4180F07   // fondo damasco medianoche (#070F18)
 #define C_TEAL      0xFFA8882C   // acero-petróleo RBU (#2C88A8)
 #define C_TEAL_HI   0xFFD4BA50   // brillo petróleo claro (#50BAD4)
@@ -714,9 +716,9 @@ static int first_own_track(void) {
 #define C_TEAL_DEEP 0xFF261C08   // degradado inferior cabecera (#081C26)
 #define C_FRAME     0xFF987A2A   // marco ornamental RBU (#2A7A98)
 #define C_TITLE     0xFF28D8EC   // ocre-oro RBU (#ECD828)
-#define C_TEXT      0xFFF4F6F8
-#define C_DIM       0xFFB8B0A6   // gris pizarra limpio
-#define C_SEL       0xEC105E64   // cinta oliva-oro de selección RBU
+#define C_TEXT      0xFFDCDEDF
+#define C_DIM       0xFF989A9C   // gris pizarra oficial de etiquetas secundarias
+#define C_SEL       0xCC0D5A62   // cinta oliva-oro de selección RBU
 #define C_OK        0xFF64E278
 #define C_WARN      0xFF5266F0
 #define C_GOLD      0xFF28D4E8   // amarillo-oro Rock Band (#E8D428)
@@ -730,8 +732,38 @@ static const int instr_icon[4] = {ICON_DRUMS, ICON_BASS, ICON_GUITAR, ICON_MIC};
 static const u32 instr_col[4] = {0xFF4848FF, 0xFFFF9848, 0xFF30D0FF, 0xFF60E070};   // rojo, azul, amarillo, verde
 static const u32 diff_col[4] = {0xFF58C868, 0xFF28C4E0, 0xFF2888E8, 0xFF4848E8};
 
-static void rb_text(int x, int y, u32 c, const char *s) { ui_text(x + 1, y + 1, 0xB8000000, s); ui_text(x, y, c, s); }
-static void rb_textc(int cx, int y, u32 c, const char *s) { rb_text(cx - ui_text_w(s) / 2, y, c, s); }
+static void rb_text(int x, int y, u32 c, const char *s) {
+    if (g_rf[RF_LIST].tab) rbu_ftext_sh(RF_LIST, x, y, c, s, 1, 1);
+    else { ui_text(x + 1, y + 1, 0xB8000000, s); ui_text(x, y, c, s); }
+}
+static void rb_textc(int cx, int y, u32 c, const char *s) {
+    if (g_rf[RF_LIST].tab) rbu_ftextc(RF_LIST, cx, y, c, s, 1, 1);
+    else rb_text(cx - ui_text_w(s) / 2, y, c, s);
+}
+
+// Salto de línea por palabras usando la fuente oficial del juego (RF_LIST)
+static int rbu_wrap_text(int fid, int x, int y, int w, int lh, u32 c, const char *s, int num, int den, int max_lines) {
+    char line[96]; int nl = 0;
+    while (*s && (max_lines <= 0 || nl < max_lines)) {
+        int n = 0, last_sp = -1;
+        while (s[n] && n < 92) {
+            char tmp[96];
+            for (int i = 0; i <= n; i++) tmp[i] = s[i];
+            tmp[n + 1] = 0;
+            if (rbu_fw(fid, tmp, num, den) > w) break;
+            if (s[n] == ' ') last_sp = n;
+            n++;
+        }
+        if (s[n] && last_sp > 0) n = last_sp;
+        if (n == 0) n = 1;
+        for (int i = 0; i < n; i++) line[i] = s[i];
+        line[n] = 0;
+        if (c) rbu_ftext_sh(fid, x, y + nl * lh, c, line, num, den);
+        nl++;
+        s += n; while (*s == ' ') s++;
+    }
+    return nl;
+}
 
 // ======== estilo nativo RBU: filigranas, damasco, barras horizontales oliva-oro ========
 enum { T_GOLD, T_CHROME, T_RED, T_WHITE, T_GREEN, T_BLUE };       // estilos de la fuente de títulos (paletas de title.h)
@@ -791,92 +823,52 @@ static void rbu_corners(int x, int y, int w, int h, u32 col) {
     ui_rects_end();
 }
 
-// Barra inferior nativa de RBU (y = 249..272) con cenefa de filigrana y avisos de botones PlayStation
+// Barra inferior oficial HelpBar (y = 246..272) con cenefa y botones PlayStation oficiales del juego
 static void rbu_footer(const char *left, const char *right) {
-    ui_rect(0, 250, 480, 22, 0xF4080A0C);
-    rbu_filigree_h(0, 248, 480, 0xFF6E767C);
-    if (left && left[0]) rb_text(12, 252, 0xFFE6EAEE, left);
-    if (right && right[0]) rb_text(468 - ui_text_w(right), 252, 0xFFE6EAEE, right);
+    rbu_draw_helpbar(left, 0, right);
 }
 
-// Fila seleccionada: cinta horizontal oliva-oro desgastada, idéntica a la franja nativa de RBU
+// Fila seleccionada: barra oliva-oro oficial de QuickPlaySelect (highlightthingy)
 static void rb_sel(int x, int y, int w, int h) {
-    ui_grad(x, y, w, h, 0xEC126268, 0xEC08383C);
-    ui_rect(x, y, w, 1, 0xD838CCE0);
-    ui_rect(x, y + h - 1, w, 1, 0x981E8C9A);
-    // extremos ligeramente desgastados (efecto cinta rock nativa)
-    ui_rects_begin();
-    ui_rects_add(x, y + 1, 3, h - 2, 0x48000000);
-    ui_rects_add(x + 5, y + 2, 1, h - 4, 0x30000000);
-    ui_rects_add(x + w - 3, y + 1, 3, h - 2, 0x48000000);
-    ui_rects_add(x + w - 6, y + 2, 1, h - 4, 0x30000000);
-    ui_rects_end();
-    ui_rect(x, y + 1, 3, h - 2, 0xFF28D8EC);
+    rbu_draw_highlight(x, y, w, h);
 }
 
-static int panel_x, panel_w, panel_bottom;   // geometría del panel actual (para el pie integrado)
+static int panel_x, panel_w, panel_bottom;   // geometría del panel actual
 static const char *pa_title; static int pa_f;
 static void panel_ico(int x, int y, int w, int h, int icon, const char *title) {
+    (void)icon;
     if (title != pa_title) { pa_title = title; pa_f = 0; } else if (pa_f < 1000) pa_f++;
-    int f = pa_f;
     int full = (w >= 476 && h >= 268);
-    if (!full) {
-        ui_rect(0, 0, 480, 272, 0xA8000000);
-        ui_grad(0, 0, 480, 56, 0x80000000, 0x00000000);
-        ui_grad(0, 216, 480, 56, 0x00000000, 0x80000000);
-        ui_rect(x + 5, y + 5, w, h, 0x90000000);                       // sombra suave
+    if (full) {
+        rbu_draw_screen_bg();
+        rbu_draw_header(title, "");
+        panel_x = 0; panel_w = 480; panel_bottom = 247;
+        return;
     }
-    // cuerpo damasco azul-petróleo medianoche
-    if (!full) {
-        ui_rect(x - 2, y - 2, w + 4, h + 4, 0xFF05080B);
-        ui_rect(x - 1, y - 1, w + 2, h + 2, C_FRAME);
-    }
-    ui_grad(x, y, w, h, full ? 0xFF1A1007 : 0xF81A1007, full ? 0xFF0B0603 : 0xF80B0603);
-    rbu_damask(x, y + 28, w, h - 28);
-    // cabecera nativa RBU: franja acero-petróleo de ancho completo con título limpio
-    ui_grad(x, y, w, 28, C_TEAL_DARK, C_TEAL_DEEP);
-    ui_rect(x, y, w, 1, C_TEAL_HI);
-    rbu_filigree_h(x, y + 27, w, C_TEAL_HI);
-    int tx = x + 12;
-    if (icon >= 0) {
-        ui_icon(tx + 1, y + 5, 18, icon, 0x90000000);
-        ui_icon(tx, y + 4, 18, icon, C_CYAN);
-        tx += 24;
-    }
-    int sc_num = ui_title_w(title, 5, 8) > w - (tx - x) - 16 ? 1 : 5;
-    int sc_den = sc_num == 1 ? 2 : 8;
-    tt(tx, tty(y, 27, sc_num, sc_den), T_CHROME, 0xFFFFFFFF, title, sc_num, sc_den);
-    if (!full) {
-        rbu_filigree_h(x, y - 2, w, C_TEAL);
-        rbu_filigree_h(x, y + h - 1, w, C_TEAL);
-        rbu_corners(x - 1, y - 1, w + 2, h + 2, C_TEAL_HI);
-    }
-    if (f < 8) {
-        u32 a = (u32)((8 - f) * 14) << 24;
-        ui_rect(x, y, w, 1, a | 0xFFFFFF);
-    }
-    panel_x = x; panel_w = w; panel_bottom = y + h;
+    // Diálogo modal oficial estilo ConfirmationPopup ("GUARDADO AUTOMÁTICO")
+    rbu_draw_popup_band(y, h, title);
+    panel_x = 0; panel_w = 480; panel_bottom = y + h;
 }
 static void panel(int x, int y, int w, int h, const char *title) { panel_ico(x, y, w, h, -1, title); }
 
-// pie de ayuda integrado en la parte baja del panel (estilo diálogo nativo de RBU)
+// pie de ayuda en la barra inferior oficial HelpBar del juego (como ConfirmationPopup)
 static void help(int x, int y, const char *s) {
     (void)x; (void)y;
-    int fy = panel_bottom - 22;
-    ui_rect(panel_x + 1, fy, panel_w - 2, 21, 0xCC06090D);
-    ui_rect(panel_x + 2, fy, panel_w - 4, 1, 0x60987A2A);
-    rb_text(panel_x + 14, fy + 3, 0xFFE4E8EC, s);
+    rbu_draw_helpbar(s, 0, 0);
 }
 
-// barra superior (pantallas de paso sobre QuickPlaySelect): petróleo nativo a juego con SELECCIONAR CANCIÓN
+// barra superior sobre QuickPlaySelect: cinta petróleo oficial a juego con SELECCIONAR CANCIÓN
 static void rb_topbar(int icon, u32 col, const char *s) {
     (void)col;
-    ui_grad(0, 0, 480, 22, 0xF44C3B11, 0xF41D1506);
-    rbu_filigree_h(0, 21, 480, C_TEAL_HI);
-    int w = ui_text_w(s) + (icon >= 0 ? 22 : 0);
+    ui_grad(0, 0, 480, 21, 0xF0281F06u, 0xF052420Du);
+    if (g_rt[RT_HELP_PAT].pix) rbu_tile(RT_HELP_PAT, 0, 0, 480, 21, 64, 32, 0x3080742Cu);
+    if (g_rt[RT_HELP_TRIM].pix) rbu_trim_h(RT_HELP_TRIM, 0, 18, 480, 7, 0xD8A8ACB0u);
+    else ui_rect(0, 20, 480, 1, C_TEAL_HI);
+    int tw = rbu_fw(RF_LIST, s, 1, 1);
+    int w = tw + (icon >= 0 ? 20 : 0);
     int x = 240 - w / 2;
-    if (icon >= 0) { ui_icon(x, 3, 16, icon, C_CYAN); x += 22; }
-    rb_text(x, 3, 0xFFF4F6F8, s);
+    if (icon >= 0) { ui_icon(x, 2, 15, icon, C_CYAN); x += 20; }
+    rbu_ftext_sh(RF_LIST, x, 2, 0xFFEAECEEu, s, 1, 1);
 }
 
 
@@ -1069,7 +1061,7 @@ static void draw_menu(void) {
 }
 
 static void draw_link(void) {
-    panel_ico(64, 58, 352, 156, ICON_LINK, role == ROLE_HOST ? "ANFITRIÓN" : "INVITADO");
+    panel_ico(0, 68, 480, 144, ICON_LINK, role == ROLE_HOST ? "ANFITRIÓN" : "INVITADO");
     const char *st = net_status();
     char buf[64];
     if (!st) {
@@ -1078,31 +1070,32 @@ static void draw_link(void) {
                       dots[(link_dots / 20) & 3]);
         st = buf;
     }
-    // radar: aros cian-petróleo que se expanden suavemente
+    // radar: aros cian-petróleo suaves
     for (int i = 0; i < 3; i++) {
         int r = ((link_dots * 2 + i * 40) % 120) / 3;
         u32 a = (u32)(0xB0 - r * 3) << 24;
-        ui_icon(240 - 12 - r, 122 - 12 - r, 24 + 2 * r, ICON_RIM, a | (C_CYAN & 0x00FFFFFF));
+        ui_icon(240 - 11 - r, 134 - 11 - r, 22 + 2 * r, ICON_RIM, a | (C_CYAN & 0x00FFFFFF));
     }
-    ui_circle(240, 122, 17, 0xFF1D140B);
-    ui_icon(228, 110, 24, ICON_LINK, C_CYAN);
-    if (ver_bad) { ui_textc(240, 180, C_WARN, "Tu compañero tiene otra versión: actualizad los dos"); }
-    rb_textc(240, 148, C_TEXT, st);
+    ui_circle(240, 134, 16, 0xFF1D140B);
+    ui_icon(228, 122, 24, ICON_LINK, C_CYAN);
+    if (ver_bad) rbu_ftextc(RF_LIST, 240, 188, C_WARN, "Tu compañero tiene otra versión: actualizad los dos", 1, 1);
+    rb_textc(240, 158, 0xFFEAECEEu, st);
     if (g_net_state == NET_READY && g_net_peers == 0)
-        ui_textc(240, 165, C_DIM, "Nadie más en la red de casa todavía");
+        rbu_ftextc(RF_LIST, 240, 176, C_DIM, "Nadie más en la red de casa todavía", 1, 1);
     help(0, 0, "○ CANCELAR");
 }
 
 static void draw_wait_host(void) {
-    panel_ico(64, 62, 352, 148, ICON_LINK, "INVITADO");
+    panel_ico(0, 68, 480, 144, ICON_LINK, "INVITADO");
     int sp = wave8(48, 0) >> 5;
-    ui_circle(114, 130, 22, 0xFF1D140A);
-    ui_icon(94, 110, 40, ICON_DISC, mixc(C_TEAL, C_TEAL_HI, wave8(48, 0)));
-    ui_rect(113 + (sp < 4 ? sp : 7 - sp) - 2, 110, 2, 8, 0xA0FFFFFF);
-    tt(150, 105, T_CHROME, C_OK, "¡CONECTADO!", 5, 8);
-    rb_text(152, 130, C_TEXT, "El anfitrión está eligiendo canción…");
+    ui_circle(116, 146, 22, 0xFF1D140A);
+    if (!rbu_icon_glyph(96, 126, 40, 0x043F, 0xFFFFFFFFu))
+        ui_icon(96, 126, 40, ICON_DISC, mixc(C_TEAL, C_TEAL_HI, wave8(48, 0)));
+    ui_rect(115 + (sp < 4 ? sp : 7 - sp) - 2, 126, 2, 8, 0xA0FFFFFF);
+    rbu_ftext_sh(RF_LARGE, 152, 118, C_OK, "¡CONECTADO!", 20, 31);
+    rb_text(154, 144, 0xFFEAECEEu, "El anfitrión está eligiendo canción…");
     char b[96]; night_line(b, sizeof(b));
-    if (b[0]) { ui_icon(76, 162, 16, ICON_TROPHY, C_GOLD); ui_text(98, 162, C_GOLD, b); }
+    if (b[0]) { ui_icon(154, 168, 15, ICON_TROPHY, C_GOLD); rbu_ftext_sh(RF_LIST, 174, 168, C_GOLD, b, 1, 1); }
     help(0, 0, "○ SALIR DEL MULTIJUGADOR");
 }
 
@@ -1163,178 +1156,164 @@ static int x_tick(u32 *pressed) {
     return x_id && x_state == XS_ASK;
 }
 static void draw_xask(void) {
-    panel(76, 62, 328, 148, "VERSIÓN DISTINTA");
+    panel(0, 68, 480, 144, "VERSIÓN DISTINTA");
     const char *t = song_text_by_hash(song_hash, 0);
-    rb_textc(240, 97, 0xFFFFFFFF, t ? t : song_name);
-    ui_textc(240, 118, C_DIM, "La tuya no es igual que la del anfitrión.");
-    ui_textc(240, 136, C_TEXT, "Usarás la suya solo en esta sesión.");
-    ui_textc(240, 154, C_OK, "La tuya se queda como está.");
-    help(92, 190, "× Vale   ○ No, gracias");
+    rb_textc(240, 108, 0xFFFFFFFF, t ? t : song_name);
+    rbu_ftextc(RF_LIST, 240, 130, C_DIM, "La tuya no es igual que la del anfitrión.", 1, 1);
+    rbu_ftextc(RF_LIST, 240, 148, C_TEXT, "Usarás la suya solo en esta sesión.", 1, 1);
+    rbu_ftextc(RF_LIST, 240, 166, C_OK, "La tuya se queda como está.", 1, 1);
+    rbu_draw_helpbar("○ NO, GRACIAS", 0, "× VALE");
     if (g_pad.pressed & PSP_CTRL_CROSS) x_state = XS_RECV;
     else if (g_pad.pressed & PSP_CTRL_CIRCLE) x_state = XS_FAIL;
 }
 static int x_bar(void) { return x_id && (role == ROLE_HOST ? 1 : x_state == XS_RECV); }
-static void draw_xbar(void) {                      // barra de transferencia en estética nativa RBU
+static void draw_xbar(void) {                      // barra de transferencia en estética oficial RBU
     char b[64];
     int host = role == ROLE_HOST;
     u32 tot = g_x_total, cur = g_x_cur;
     int pm = (x_started && tot > 1000) ? (int)(cur / (tot / 1000)) : 0;
     if (pm > 1000) pm = 1000;
-    ui_rect(0, 212, 480, 38, 0xF2120B06);
-    ui_rect(0, 212, 480, 1, C_FRAME);
-    ui_text(86, 214, C_CYAN, !x_started ? (host ? "Esperando a tu compañero…" : "Preparando…") : host ? "Enviando la canción…" : "Recibiendo la canción…");
+    ui_rect(0, 206, 480, 41, 0xF4080A0Du);
+    if (g_rt[RT_HELP_PAT].pix) rbu_tile(RT_HELP_PAT, 0, 206, 480, 41, 64, 32, 0x24606468u);
+    if (g_rt[RT_HELP_TRIM].pix) rbu_trim_h(RT_HELP_TRIM, 0, 203, 480, 7, 0xD0A8ACB0u);
+    rbu_ftext_sh(RF_LIST, 86, 210, C_CYAN, !x_started ? (host ? "Esperando a tu compañero…" : "Preparando…") : host ? "Enviando la canción…" : "Recibiendo la canción…", 1, 1);
     if (tot) {
         u32 a = cur / 104858, c = tot / 104858;
         mini_snprintf(b, sizeof(b), "%d,%d de %d,%d MB", a / 10, a % 10, c / 10, c % 10);
-        ui_text(394 - ui_text_w(b), 214, C_DIM, b);
+        rbu_ftext_sh(RF_LIST, 394 - rbu_fw(RF_LIST, b, 1, 1), 210, C_DIM, b, 1, 1);
     }
-    ui_rect(85, 231, 310, 13, C_FRAME); ui_rect(86, 232, 308, 11, 0xFF0A1016);
-    ui_grad(86, 232, 308 * pm / 1000, 11, C_CYAN, C_TEAL);
+    ui_rect(85, 229, 310, 12, C_FRAME); ui_rect(86, 230, 308, 10, 0xFF0A1016);
+    ui_grad(86, 230, 308 * pm / 1000, 10, C_CYAN, C_TEAL);
     mini_snprintf(b, sizeof(b), "%d %%", pm / 10);
-    rb_textc(240, 229, 0xFFFFFFFF, b);
-    rbu_footer("○ CANCELAR", "Mientras, podéis elegir instrumentos");
+    rbu_ftextc(RF_LIST, 240, 227, 0xFFFFFFFF, b, 1, 1);
+    rbu_draw_helpbar("○ CANCELAR", 0, "Mientras, podéis elegir instrumentos");
 }
 static void draw_setup(void) {
-    char buf[96], cbuf[24];
+    char sub[96], cbuf[24];
     int host = role == ROLE_HOST;
-    stage_bg(-1);
-    // cabecera nativa de ancho completo (petróleo RBU + pestañas rectangulares L COOP | VERSUS R)
-    ui_grad(0, 0, 480, 26, C_TEAL_DARK, C_TEAL_DEEP);
-    ui_rect(0, 0, 480, 1, C_TEAL_HI);
-    ui_icon(12, 4, 18, ICON_NOTE, C_CYAN);
-    tt(35, tty(0, 26, 5, 8), T_CHROME, 0xFFFFFFFF, "REPARTO DE LA BANDA", 5, 8);
-    {
-        for (int v = 0; v < 2; v++) {
-            int on = versus == v, x = v ? 378 : 294, w = 78;
-            if (on) {
-                ui_rect(x - 1, 3, w + 2, 20, C_GOLD);
-                ui_grad(x, 4, w, 18, v ? 0xF0242488 : 0xF0126268, v ? 0xF0101044 : 0xF008363A);
-            } else {
-                ui_rect(x - 1, 3, w + 2, 20, 0xFF4C443A);
-                ui_grad(x, 4, w, 18, 0xE01E1814, 0xE0100C0A);
-            }
-            rb_textc(x + w / 2, 5, on ? (v ? 0xFFFFFFFF : 0xFF28EAFF) : 0xFF78848C, v ? "VERSUS" : "COOP");
-        }
-        if (host) {
-            ui_rect(275, 5, 15, 16, 0x80000000); ui_textc(282, 5, versus ? C_GOLD : 0xFF68747C, "L");
-            ui_rect(460, 5, 15, 16, 0x80000000); ui_textc(467, 5, versus ? 0xFF68747C : C_GOLD, "R");
-        }
+    rbu_draw_screen_bg();
+    mini_snprintf(sub, sizeof(sub), "MODO %s  -  %s", versus ? "VERSUS" : "COOP", diff_name[difficulty & 3]);
+    rbu_draw_header("REPARTO DE LA BANDA", sub);
+
+    // ---- PANEL IZQUIERDO (idéntico a bannerLT de QuickPlaySelect / customs.jpg) ----
+    rbu_draw_ornate_panel(24, 61, 118, 180, 0);
+    rbu_draw_swirl_box(30, 79, 106, 22, versus ? "VERSUS" : "COOP");
+    if (host) {
+        rbu_ftextc(RF_LIST, 83, 115, 0xFFAEB4B8u, BTN_L " " BTN_R " MODO", 7, 8);
     }
-    // franja metálica de canción y dificultad (eco de la barra plateada de SELECCIONAR CANCIÓN)
-    ui_grad(0, 26, 480, 19, 0xEA2B2418, 0xEA16120B);
-    rbu_filigree_h(0, 25, 480, C_TEAL_HI);
-    ui_rect(0, 45, 480, 1, 0x80605020);
-    ui_icon(14, 28, 15, ICON_DISC, C_CYAN);
-    mini_snprintf(buf, sizeof(buf), "%s", diff_name[difficulty & 3]);
-    int dw = ui_text_w(buf) + 12;
     {
         const char *ti = song_text_by_hash(song_hash, 0), *ar = song_text_by_hash(song_hash, 1);
-        rb_text(34, 28, C_TEXT, ti ? ti : song_name);
-        int tw = ui_text_w(ti ? ti : song_name);
-        if (ti && ar && ar[0] && 34 + tw + 12 + ui_text_w(ar) <= 466 - dw - 8)
-            ui_text(34 + tw + 12, 28, C_GOLD, ar);
+        rbu_ftext_sh(RF_LIST, 32, 130, 0xFF959595u, "Canción:", 7, 8);
+        int nl = rbu_wrap_text(RF_LIST, 32, 141, 102, 11, 0xFFE2E6E8u, ti ? ti : song_name, 7, 8, 2);
+        int ay = 143 + nl * 11;
+        if (ti && ar && ar[0]) {
+            rbu_ftext_sh(RF_LIST, 32, ay, 0xFF959595u, "Artista:", 7, 8);
+            rbu_wrap_text(RF_LIST, 32, ay + 11, 102, 11, 0xFFD0D4D8u, ar, 7, 8, 2);
+        }
     }
-    ui_rect(466 - dw, 28, dw, 15, diff_col[difficulty & 3]);
-    ui_text(472 - dw, 28, 0xFF0A0C0E, buf);
 
-    // panel principal damasco con marco petróleo nativo
-    ui_rect(13, 48, 454, 162, 0xFF060A0E);
-    ui_rect(14, 49, 452, 160, C_FRAME);
-    ui_grad(15, 50, 450, 158, 0xE8170F07, 0xE80A0603);
-    rbu_damask(15, 50, 450, 158);
-    rbu_corners(14, 49, 452, 160, C_TEAL_HI);
+    // mensaje contextual en la parte baja del panel izquierdo
+    const char *info = 0; u32 ic = 0xFFB8BEC2u;
+    if (popcount4(host_mask) < 1 || popcount4(host_mask) > 3) { info = "Cada uno debe llevar al menos 1 instrumento"; ic = C_WARN; }
+    else if (host && !peer_valid) { info = "Esperando a tu compañero…"; ic = C_WARN; }
+    else if (song_check() == SONG_MISSING) { info = host ? "Tu compañero no tiene esta canción" : "No tienes esta canción: pídela al anfitrión"; ic = C_WARN; }
+    else if (song_check() == SONG_DIFF) { info = "Versiones distintas de esta canción"; ic = C_WARN; }
+    else if (song_check() == SONG_CHECKING) { info = "Comprobando canción…"; }
+    else if (cursor == SETUP_GO) info = "Pulsa × para empezar";
+    else if (cursor >= 4 && !host) info = "Lo elige el anfitrión";
+    else if (cursor == 4 && versus) info = duel_mode ? "Duelo: ambos tocáis cada solo" : "Cada uno toca sus propios solos";
+    else if (cursor == 7 && chaos_level == CHAOS_CUSTOM) info = host ? "× o □ para elegir efectos" : "Efectos elegidos por el anfitrión";
+    else if (cursor == 7 && chaos_level) info = chaos_level == CHAOS_MAX ? "Descontrol total: apagones y bombas" :
+                                                chaos_level == CHAOS_CRAZY ? "Efectos cada 15-20 s" : "Un efecto cada 25-35 s";
+    else if (cursor == 8) info = "Anfitrión e invitado se turnan al elegir";
+    else if (versus && game_mode == MODE_NORMAL && !nofail) { info = "Se puede caer: quien cae pierde"; ic = C_WARN; }
+    else if (game_mode == MODE_NORMAL && !nofail) { info = "Pistas pueden fallar · éxtasis rescata"; ic = C_WARN; }
+    else if (cursor == 6) info = "Sin fallo: ninguna pista puede caer";
+    else if (game_mode == MODE_WARMUP) info = "Sin frases: tocáis todas las notas";
+    else if (game_mode == MODE_SURVIVAL) { info = "Se puede fallar · instrumento libre"; ic = C_WARN; }
+    else if (versus) info = "VERSUS: puntos y estrellas propios";
+    else info = "COOP: combo y puntos compartidos";
+    if (info) rbu_wrap_text(RF_LIST, 32, 194, 102, 11, ic, info, 13, 16, 3);
 
+    // ---- PANEL DERECHO (idéntico a bannerRT de QuickPlaySelect / customs.jpg) ----
+    rbu_draw_ornate_panel(152, 61, 304, 180, 1);
+    rbu_draw_scrollbar(446, 68, 164, cursor, 1, 10);
+
+    // Cabecera de categoría 1: INSTRUMENTOS (mismo estilo que "ÉXITOS DE LOS 70")
+    rbu_draw_catbar(156, 63, 286, 15, "INSTRUMENTOS", host ? "(TÚ / COMPAÑERO)" : "(BANDA)");
     for (int i = 0; i < 4; i++) {
-        int y = 53 + i * 18;
+        int y = 79 + i * 14;
         int mine = host ? (host_mask >> i) & 1 : !((host_mask >> i) & 1);
         int sel = (i == cursor);
-        if (sel) rb_sel(18, y - 1, 444, 17);
-        instr_icon_draw(26, y - 2, 19, i, instr_col[i]);
-        rb_text(52, y, sel ? 0xFF28EAFF : C_TEXT, instr_name[i]);
-        ui_text(258, y, sel ? C_GOLD : C_DIM, "◄");
+        if (sel) rbu_draw_highlight(156, y, 286, 14);
+        instr_icon_draw(164, y - 1, 15, i, instr_col[i]);
+        rbu_ftext_sh(RF_LIST, 184, y - 1, sel ? 0xFFFFFFFFu : 0xFFD7D7D7u, instr_name[i], 1, 1);
         const char *who = mine ? "TÚ" : "COMPAÑERO";
-        int ww = 122;
-        ui_rect(334 - ww / 2 - 1, y - 1, ww + 2, 16, mine ? 0xFF3C8C48 : 0xFF986A28);
-        ui_grad(334 - ww / 2, y, ww, 14, mine ? 0xFF1A4E22 : 0xFF5C3A14, mine ? 0xFF0E2C12 : 0xFF34200A);
-        rb_textc(334, y - 1, mine ? C_YOU : C_MATE, who);
-        ui_text(404, y, sel ? C_GOLD : C_DIM, "►");
+        if (host) {
+            rbu_ftext(RF_LIST, 312, y - 1, sel ? 0xFFFFFFFFu : 0xFF889098u, "◄", 7, 8);
+            rbu_ftext(RF_LIST, 426, y - 1, sel ? 0xFFFFFFFFu : 0xFF889098u, "►", 7, 8);
+        }
+        rbu_ftextc(RF_LIST, 376, y - 1, mine ? C_YOU : C_MATE, who, 1, 1);
     }
-    rbu_filigree_h(22, 125, 436, C_TEAL);
+
+    // Cabecera de categoría 2: REGLAS Y CAOS
+    rbu_draw_catbar(156, 136, 286, 15, "REGLAS Y MODOS", "");
     static const int oico[5] = {ICON_FLAME, ICON_SKULL, ICON_SKULL, ICON_BOMB, ICON_DISC};
     for (int r = 4; r < 9; r++) {
-        int y = 129 + (r - 4) * 16;
+        int y = 152 + (r - 4) * 14;
         int sel = (cursor == r);
-        if (sel) rb_sel(18, y - 1, 444, 16);
+        if (sel) rbu_draw_highlight(156, y, 286, 14);
         const char *name, *val; u32 vc;
         int sub = r == 6;
         if (r == 4) { name = "DUELO DE SOLOS"; val = duel_mode ? "SÍ" : "NO"; vc = duel_mode ? C_GOLD : C_DIM; }
-        else if (r == 5) { name = "MODO"; val = mode_name[game_mode % MODE_N]; vc = game_mode == MODE_SURVIVAL ? C_WARN : game_mode == MODE_WARMUP ? C_OK : C_TEXT; }
+        else if (r == 5) { name = "MODO"; val = mode_name[game_mode % MODE_N]; vc = game_mode == MODE_SURVIVAL ? C_WARN : game_mode == MODE_WARMUP ? C_OK : 0xFFE6EAEEu; }
         else if (r == 6) {
             name = "SIN FALLO";
             if (game_mode == MODE_NORMAL) { val = nofail ? "SÍ" : "NO"; vc = nofail ? C_OK : C_WARN; }
-            else { val = game_mode == MODE_WARMUP ? "SÍ" : "NO"; vc = 0xFF687078; }
+            else { val = game_mode == MODE_WARMUP ? "SÍ" : "NO"; vc = 0xFF687078u; }
         }
-        else if (r == 7) { name = "CAOS"; val = chaos_name[chaos_level % CHAOS_N]; vc = chaos_level == CHAOS_MAX ? C_WARN : chaos_level == CHAOS_CRAZY ? 0xFF4880FF : chaos_level ? C_CYAN : C_DIM;
+        else if (r == 7) { name = "CAOS"; val = chaos_name[chaos_level % CHAOS_N]; vc = chaos_level == CHAOS_MAX ? C_WARN : chaos_level == CHAOS_CRAZY ? 0xFF4880FFu : chaos_level ? C_CYAN : C_DIM;
             if (chaos_level == CHAOS_CUSTOM) { int k = 0; for (int i = 1; i < CX_N; i++) k += (cx_custom >> i) & 1;
                 mini_snprintf(cbuf, sizeof(cbuf), "PERSONAL. (%d)", k); val = cbuf; } }
         else { name = "SETLIST POR TURNOS"; val = turns ? "SÍ" : "NO"; vc = turns ? C_OK : C_DIM; }
         int on = !(vc == C_DIM);
         if (sub) {
             int en = game_mode == MODE_NORMAL, chk = en ? nofail : game_mode == MODE_WARMUP;
-            u32 bc = en ? C_TEAL_HI : 0xFF58646C;
-            ui_rect(44, y + 1, 12, 12, bc); ui_rect(45, y + 2, 10, 10, 0xFF0A1016);
-            if (chk) ui_text(45, y - 2, en ? C_OK : 0xFF687078, "✓");
-            rb_text(64, y - 1, en ? (sel ? 0xFF28EAFF : C_TEXT) : 0xFF78828A, name);
+            ui_rect(167, y + 2, 10, 10, en ? 0xFFB0B8BEu : 0xFF545A60u);
+            ui_rect(168, y + 3, 8, 8, 0xFF0A1016u);
+            if (chk) ui_rect(170, y + 5, 4, 4, en ? C_OK : 0xFF687078u);
+            rbu_ftext_sh(RF_LIST, 184, y - 1, en ? (sel ? 0xFFFFFFFFu : 0xFFD7D7D7u) : 0xFF707880u, name, 1, 1);
         } else {
             int ic = r == 5 && game_mode != MODE_SURVIVAL ? ICON_STAR : oico[r - 4];
-            ui_icon(30, y, 14, ic, on ? C_TEAL_HI : 0xFF68747C);
-            rb_text(52, y - 1, sel ? 0xFF28EAFF : C_TEXT, name);
+            ui_icon(165, y + 1, 12, ic, on ? C_TEAL_HI : 0xFF6C747Cu);
+            rbu_ftext_sh(RF_LIST, 184, y - 1, sel ? 0xFFFFFFFFu : 0xFFD7D7D7u, name, 1, 1);
         }
-        rb_textc(350, y - 1, vc, val);
-        if (host && (!sub || game_mode == MODE_NORMAL)) { ui_text(258, y - 1, sel ? C_GOLD : C_DIM, "◄"); ui_text(432, y - 1, sel ? C_GOLD : C_DIM, "►"); }
+        rbu_ftextc(RF_LIST, 376, y - 1, vc, val, 1, 1);
+        if (host && (!sub || game_mode == MODE_NORMAL)) {
+            rbu_ftext(RF_LIST, 312, y - 1, sel ? 0xFFFFFFFFu : 0xFF889098u, "◄", 7, 8);
+            rbu_ftext(RF_LIST, 426, y - 1, sel ? 0xFFFFFFFFu : 0xFF889098u, "►", 7, 8);
+        }
     }
-    const char *info = 0; u32 ic = C_DIM;
-    if (popcount4(host_mask) < 1 || popcount4(host_mask) > 3) { info = "Cada uno tiene que llevar al menos 1 instrumento"; ic = C_WARN; }
-    else if (host && !peer_valid) { info = "Esperando a tu compañero…"; ic = C_WARN; }
-    else if (song_check() == SONG_MISSING) { info = host ? "Tu compañero no tiene esta canción" : "No tienes esta canción: te la puede enviar el anfitrión"; ic = C_WARN; }
-    else if (song_check() == SONG_DIFF) { info = "Tenéis versiones distintas de esta canción"; ic = C_WARN; }
-    else if (song_check() == SONG_CHECKING) info = "Comprobando la canción…";
-    else if (cursor == SETUP_GO) info = "Pulsa × para empezar la canción";
-    else if (cursor >= 4 && !host) info = "Lo elige el anfitrión";
-    else if (cursor == 4 && versus) info = duel_mode ? "Duelo: los dos tocáis cada solo y se comparan" : "Cada uno toca sus solos; el otro sigue con sus notas";
-    else if (cursor == 7 && chaos_level == CHAOS_CUSTOM) info = host ? "× o □: elegir los efectos" : "Efectos elegidos por el anfitrión";
-    else if (cursor == 7 && chaos_level) info = chaos_level == CHAOS_MAX ? "Descontrol: apagones, bombas, duelos…" :
-                                                chaos_level == CHAOS_CRAZY ? "Efectos cada 15-20 s: bombas, intercambios…" : "Un efecto cada 25-35 s";
-    else if (cursor == 8) info = "Una canción elige el anfitrión, la siguiente el invitado";
-    else if (versus && game_mode == MODE_NORMAL && !nofail) { info = "Se puede caer · quien cae, pierde, y el otro sigue tocando"; ic = C_WARN; }
-    else if (game_mode == MODE_NORMAL && !nofail) { info = "Las pistas pueden fallar · medio éxtasis las rescata"; ic = C_WARN; }
-    else if (cursor == 6) info = "Sin fallo: ninguna pista puede caer";
-    else if (game_mode == MODE_WARMUP) info = "Sin frases: tocáis todas vuestras notas";
-    else if (game_mode == MODE_SURVIVAL) { info = "Se puede fallar · podéis ir a cualquier instrumento libre"; ic = C_WARN; }
-    else if (versus) info = "VERSUS: cada uno con su combo, sus puntos y sus estrellas";
-    else info = "COOP: combo, puntos y estrellas entre los dos";
+
     if (x_bar()) { draw_xbar(); return; }
-    if (info) ui_textc(240, 210, ic, info);
-    // botón de inicio estilo barra nativa RBU (oliva-oro iluminada al enfocar)
+
+    // Botón "¡A TOCAR!" integrado en la parte inferior de la lista (fila 9)
     {
-        int bx = 136, by = 226, bw = 208, bh = 20, sel = host && cursor == SETUP_GO, snd = host && x_can_send(), ok = snd || (host && setup_can_go());
+        int sel = host && cursor == SETUP_GO, snd = host && x_can_send(), ok = snd || (host && setup_can_go());
         const char *t = !host ? "ESPERANDO AL ANFITRIÓN" : snd ? "ENVIAR CANCIÓN" : "¡A TOCAR!";
-        ui_rect(bx - 1, by - 1, bw + 2, bh + 2, sel && ok ? C_GOLD : ok ? C_TEAL_HI : 0xFF3C444C);
         if (sel && ok) {
-            ui_grad(bx, by, bw, bh, 0xF416727A, 0xF40B4248);
-            ui_rect(bx, by, bw, 1, 0xE050E8F8);
+            rbu_draw_highlight(156, 222, 286, 17);
         } else if (ok) {
-            ui_grad(bx, by, bw, bh, C_TEAL_DARK, C_TEAL_DEEP);
+            rbu_draw_catbar(156, 222, 286, 17, "", "");
         } else {
-            ui_grad(bx, by, bw, bh, 0xE01A2026, 0xE00C1014);
+            ui_rect(156, 222, 286, 17, 0x80181C20u);
         }
-        if (host) {
-            ttc(bx + bw / 2, tty(by, bh, 1, 2), sel && ok ? T_GOLD : T_CHROME, ok ? 0xFFFFFFFF : 0xFF68747C, t, 1, 2);
-        } else {
-            rb_textc(bx + bw / 2, by + 2, C_DIM, t);
-        }
+        rbu_ftextc(RF_LARGE, 299, 220, sel && ok ? 0xFF28EAFFu : ok ? 0xFFFFFFFFu : 0xFF707880u, t, 18, 31);
     }
-    rbu_footer(host ? "○ ATRÁS" : "", host ? "◄► / × CAMBIAR" : "");
+
+    rbu_draw_helpbar(host ? "○ ATRÁS" : "○ SALIR",
+                     host ? BTN_L " " BTN_R " MODO" : "",
+                     host ? "◄► / × CAMBIAR" : "");
 }
 
 // ---- caos PERSONALIZADO: el anfitrión marca qué efectos pueden salir ----
@@ -1399,7 +1378,7 @@ static int wrap_text(int x, int y, int w, int lh, u32 c, const char *s) {   // c
     return nl;
 }
 static int cx_edit, cx_ecur, cx_etop, cx_emoved;   // editor abierto / cursor (0..CX_N-2) / primera fila visible / cuándo se movió
-#define CXE_VIS 11
+#define CXE_VIS 9
 static void cx_editor(u32 pressed) {
     int n = CX_N - 1, old = cx_ecur;
     if (pressed & PSP_CTRL_UP) cx_ecur = (cx_ecur + n - 1) % n;
@@ -1415,51 +1394,45 @@ static void cx_editor(u32 pressed) {
     if (pressed & (PSP_CTRL_CIRCLE | PSP_CTRL_SQUARE)) { cx_edit = 0; cx_emoved = 0; }
     if (cx_ecur < cx_etop) cx_etop = cx_ecur;
     if (cx_ecur >= cx_etop + CXE_VIS) cx_etop = cx_ecur - CXE_VIS + 1;
-    panel_ico(0, 0, 480, 272, ICON_BOLT, "EFECTOS DEL CAOS");
-    // marco de la lista izquierda estilo RBU
-    const int lx = 14, ly = 36, lw = 244, rh = 17;
-    ui_rect(lx - 2, ly - 2, lw + 4, CXE_VIS * rh + 4, C_FRAME);
-    ui_grad(lx - 1, ly - 1, lw + 2, CXE_VIS * rh + 2, 0xE8120C06, 0xE8080503);
-    int sel_y = ly;
+
+    int cnt = 0; for (int k = 1; k < CX_N; k++) cnt += (cx_custom >> k) & 1;
+    char sub[64], cnt_s[24];
+    mini_snprintf(sub, sizeof(sub), cnt ? "EFECTOS ACTIVOS: %d DE %d" : "NINGÚN EFECTO ACTIVO", cnt, n);
+    mini_snprintf(cnt_s, sizeof(cnt_s), "%d / %d", cnt, n);
+
+    rbu_draw_screen_bg();
+    rbu_draw_header("EFECTOS DEL CAOS", sub);
+
+    // ---- PANEL IZQUIERDO (contador + ficha del efecto seleccionado, estilo customs.jpg) ----
+    rbu_draw_ornate_panel(24, 61, 134, 180, 0);
+    rbu_draw_swirl_box(30, 79, 122, 22, cnt_s);
+    {
+        int k = cx_ecur + 1, kd = cx_kind[k];
+        u32 kc = 0xFF000000u | cx_col[kd];
+        rbu_ftext_sh(RF_LIST, 32, 118, 0xFF959595u, "Tipo:", 7, 8);
+        int cw = rbu_fw(RF_LIST, cx_kind_name[kd], 7, 8) + 10;
+        ui_rect(64, 118, cw, 13, kc);
+        rbu_ftext(RF_LIST, 69, 117, 0xFF0A0C0Eu, cx_kind_name[kd], 7, 8);
+        rbu_wrap_text(RF_LIST, 32, 136, 118, 12, 0xFFFFFFFFu, cx_name[k], 7, 8, 2);
+        rbu_wrap_text(RF_LIST, 32, 162, 118, 12, 0xFFD0D6DAu, cx_desc[k], 13, 16, 6);
+    }
+
+    // ---- PANEL DERECHO (lista oficial desplazable estilo QuickPlaySelect) ----
+    rbu_draw_ornate_panel(166, 61, 290, 180, 1);
+    rbu_draw_scrollbar(446, 68, 164, cx_etop, CXE_VIS, n);
+    rbu_draw_catbar(170, 63, 272, 15, "LISTA DE EFECTOS", cnt ? "(× ACTIVAR)" : "(VACÍO)");
+    const int ly = 80, rh = 17;
     for (int r = 0; r < CXE_VIS && cx_etop + r < n; r++) {
         int i = cx_etop + r, k = i + 1, y = ly + r * rh, on = (cx_custom >> k) & 1;
-        if (i == cx_ecur) { rb_sel(lx, y, lw - 6, rh); sel_y = y; }
-        else if (r & 1) ui_rect(lx, y, lw - 6, rh, 0x14987A2A);
-        ui_rect(lx + 4, y + 3, 11, 11, on ? C_TEAL_HI : 0xFF58646C); ui_rect(lx + 5, y + 4, 9, 9, 0xFF0A1016);
-        if (on) ui_text(lx + 5, y, C_OK, "✓");
-        ui_rect(lx + 21, y + 5, 6, 6, 0xFF000000 | cx_col[cx_kind[k]]);
-        ui_text(lx + 32, y, i == cx_ecur ? 0xFF28EAFF : on ? C_TEXT : 0xFF78828A, cx_name[k]);
+        if (i == cx_ecur) rbu_draw_highlight(170, y, 272, rh);
+        ui_rect(178, y + 3, 10, 10, on ? 0xFFE0E8ECu : 0xFF545A60u);
+        ui_rect(179, y + 4, 8, 8, 0xFF0A1016u);
+        if (on) ui_rect(181, y + 6, 4, 4, C_OK);
+        ui_rect(194, y + 5, 6, 6, 0xFF000000u | cx_col[cx_kind[k]]);
+        rbu_ftext_sh(RF_LIST, 206, y, i == cx_ecur ? 0xFFFFFFFFu : on ? 0xFFD7D7D7u : 0xFF707880u, cx_name[k], 1, 1);
     }
-    {   // barra de desplazamiento estilo QuickPlaySelect
-        int th = CXE_VIS * rh, bh = th * CXE_VIS / n, by = ly + (th - bh) * cx_etop / (n - CXE_VIS);
-        ui_rect(lx + lw - 4, ly, 3, th, 0x38987A2A); ui_rect(lx + lw - 4, by, 3, bh, C_TEAL_HI);
-    }
-    // tarjeta de descripción a la derecha (damasco medianoche + borde petróleo + barra lateral de color)
-    {   int k = cx_ecur + 1, kd = cx_kind[k];
-        const int px = 272, pw = 194;
-        int full = 48 + wrap_text(0, 0, pw - 20, 15, 0, cx_desc[k]) * 15;
-        int e = frame - cx_emoved, ph = e < 8 ? 16 + (full - 16) * e / 8 : full;
-        int py = sel_y - 2; if (py + full > 218) py = 218 - full; if (py < 36) py = 36;
-        u32 kc = 0xFF000000 | cx_col[kd];
-        ui_rect(px - 1, py - 1, pw + 2, ph + 2, C_FRAME);
-        ui_grad(px, py, pw, ph, 0xF41B1108, 0xF40B0704);
-        ui_rect(px, py, 3, ph, kc);
-        ui_rect(px, py, pw, 1, C_TEAL_HI);
-        if (e >= 3) {
-            int ty = py + 5;
-            rb_text(px + 10, ty, 0xFFFFFFFF, cx_name[k]);
-            int cw = ui_text_w(cx_kind_name[kd]) + 10;
-            if (ph > 26) { ui_rect(px + 10, ty + 18, cw, 14, kc); ui_text(px + 15, ty + 17, 0xFF0A0C0E, cx_kind_name[kd]); }
-            if (ph >= full) wrap_text(px + 10, ty + 38, pw - 20, 15, 0xFFD8E0E6, cx_desc[k]);
-        }
-    }
-    // leyenda de colores y contador sobre la barra inferior nativa
-    int cnt = 0; for (int k = 1; k < CX_N; k++) cnt += (cx_custom >> k) & 1;
-    {   int x = 272;
-        for (int j = 0; j < 3; j++) { ui_rect(x, 232, 6, 6, 0xFF000000 | cx_col[j]); x += 10; x += ui_text(x, 226, C_DIM, cx_kind_name[j]) + 12; } }
-    char b[48]; mini_snprintf(b, sizeof(b), "%d de %d efectos activos", cnt, n);
-    ui_text(lx, 227, cnt ? C_GOLD : C_WARN, cnt ? b : "Ningún efecto: el caos no hará nada");
-    rbu_footer("○ VOLVER   △ TODOS/NINGUNO", "▲▼ ◄► NAVEGAR   × MARCAR");
+
+    rbu_draw_helpbar("○ VOLVER", "△ TODOS / NINGUNO", "× MARCAR");
 }
 
 static void draw_hold(void) {
@@ -4065,6 +4038,7 @@ void mp_frame(void) {
     u32 pressed = g_pad.pressed;
     g_combo_ok = 0; g_mirror = 0; g_radio = 0;
     ui_begin();
+    rbu_theme_sync();
     neon_frame();
     intro_frame();
     menu_native_tick();
@@ -4517,19 +4491,19 @@ void mp_frame(void) {
         break;
     }
 
-    if (toast_frames > 0) {                       // aviso superior estilo nativo RBU
+    if (toast_frames > 0) {                       // aviso superior con texturas y fuente oficiales
         toast_frames--;
         int age = 240 - toast_frames;
-        int big = ui_title_w(toast, 1, 2) <= 310;
-        int w = (big ? ui_title_w(toast, 1, 2) : ui_text_w(toast)) + 44;
+        int tw = rbu_fw(RF_LIST, toast, 1, 1);
+        int w = tw + 44; if (w < 160) w = 160; if (w > 440) w = 440;
         int dy = age < 8 ? -(8 - age) * 4 : toast_frames < 10 ? -(10 - toast_frames) * 4 : 0;
         int sx = toast_red && age < 24 ? ((age / 2) & 1 ? 3 : -3) : 0;
-        int x = 240 - w / 2 + sx, y = 26 + dy;
-        ui_rect(x - 1, y - 1, w + 2, 24, toast_red ? C_WARN : C_TEAL_HI);
-        ui_grad(x, y, w, 22, toast_red ? 0xF41E1248 : 0xF44C3B11, toast_red ? 0xF40C0820 : 0xF41A1306);
+        int x = 240 - w / 2 + sx, y = 24 + dy;
+        ui_rect(x - 1, y - 1, w + 2, 24, toast_red ? C_WARN : 0xFFA8ACB0u);
+        ui_grad(x, y, w, 22, toast_red ? 0xF41E1248u : 0xF4281F06u, toast_red ? 0xF40C0820u : 0xF44C3B11u);
+        if (g_rt[RT_HELP_PAT].pix) rbu_tile(RT_HELP_PAT, x, y, w, 22, 64, 32, 0x2C808080u);
         ui_icon(x + 10, y + 3, 16, toast_red ? ICON_BOLT : ICON_NOTE, toast_red ? C_WARN : C_CYAN);
-        if (big) tt(x + 32, tty(y, 22, 1, 2), toast_red ? T_RED : T_CHROME, 0xFFFFFFFF, toast, 1, 2);
-        else rb_text(x + 32, y + 3, toast_red ? C_TEXT : C_GOLD, toast);
+        rbu_ftext_sh(RF_LIST, x + 32, y + 3, toast_red ? 0xFFFFFFFFu : 0xFFEAECEEu, toast, 1, 1);
     }
     ui_end();
 }

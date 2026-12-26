@@ -34,7 +34,8 @@ static u32 clut[16] __attribute__((aligned(16)));
 static int nvtx, ncmd, overflow;
 static int tex_on = -1, shade = -1, tex_cur;   // tex_cur: 0 = fuente, 1 = iconos, 2 = textura del juego, 3 = títulos
 static int title_style = -1;                   // paleta de títulos cargada (tex_cur == 3)
-static u32 ext_pix;                            // textura del juego activa (tex_cur == 2)
+static u32 ext_pix, ext_pal;                   // textura y paleta del juego activas (tex_cur == 2)
+static int ext_lin = -1, gspr0 = -1;
 
 #define GE(op, arg) do { if (ncmd < MAX_CMD - 8) cmd[ncmd++] = ((u32)(op) << 24) | ((u32)(arg) & 0xFFFFFF); else overflow = 1; } while (0)
 
@@ -55,7 +56,7 @@ void ui_begin(void) {
     ov_build = 0;
     while (ov_build == pub || ov_build == fly) ov_build++;
     vtx = ovb[ov_build].vtx;
-    nvtx = 0; ncmd = 0; overflow = 0; tex_on = -1; shade = -1; tex_cur = 0;
+    nvtx = 0; ncmd = 0; overflow = 0; tex_on = -1; shade = -1; tex_cur = 0; ext_pix = 0; ext_pal = 0; ext_lin = -1; gspr0 = -1;
 }
 
 // Cambia la textura activa dentro de la lista (la lista empieza con la fuente).
@@ -91,7 +92,7 @@ void ui_icon(int x, int y, int size, int id, u32 c) {
 // (A 32 px de ancho y 4 bits por píxel la disposición "swizzled" del PSP es igual que la lineal.)
 void ui_game_tex32(int x, int y, int size, u32 pix, u32 pal, u32 c) {
     if (nvtx + 2 > MAX_VTX || !valid_ptr(pix) || !valid_ptr(pal)) return;
-    if (tex_cur != 2 || ext_pix != pix) {
+    if (tex_cur != 2 || ext_pix != pix || ext_pal != pal || ext_lin != 1) {
         GE(0xC3, 4); GE(0xC2, 0);
         GE(0xA0, pix);
         GE(0xA8, ((pix >> 8) & 0xF0000) | 32);
@@ -99,7 +100,7 @@ void ui_game_tex32(int x, int y, int size, u32 pix, u32 pal, u32 c) {
         GE(0xC6, 0x0101);                              // filtro lineal
         GE(0xB0, pal); GE(0xB1, (pal >> 8) & 0xF0000); GE(0xC4, 2);
         GE(0xCB, 0);
-        tex_cur = 2; ext_pix = pix;
+        tex_cur = 2; ext_pix = pix; ext_pal = pal; ext_lin = 1;
     }
     Vtx *v = &vtx[nvtx];
     v[0].u = 0; v[0].v = 0; v[0].color = c; v[0].x = x; v[0].y = y; v[0].z = 0;
@@ -112,24 +113,60 @@ void ui_game_tex32(int x, int y, int size, u32 pix, u32 pal, u32 c) {
 static int next_glyph(const u8 **ps);
 // Textura del juego de cualquier tamaño (potencias de 2): bits 4 (CLUT4) u 8 (CLUT8), swz = disposición «swizzled»;
 // pal = paleta 8888 (la del juego o una nuestra, ya escrita en memoria). Se dibuja el trozo u0..u1 × v0..v1.
-void ui_game_tex(int x, int y, int w, int h, int u0, int v0, int u1, int v1, u32 pix, u32 pal, int tw_log2, int th_log2,
-                 int bits, int swz, u32 c) {
-    if (nvtx + 2 > MAX_VTX || !valid_ptr(pix) || !valid_ptr(pal)) return;
+// Enlaza una textura del juego en la GE (con caché para no repetir comandos al dibujar azulejos o glifos).
+void ui_game_tex_bind(u32 pix, u32 pal, int tw_log2, int th_log2, int bits, int swz, int linear) {
+    if (!valid_ptr(pix) || !valid_ptr(pal)) return;
+    if (tex_cur == 2 && ext_pix == pix && ext_pal == pal && ext_lin == linear) return;
     GE(0xC3, bits == 8 ? 5 : 4);
     GE(0xC2, swz ? 1 : 0);
     GE(0xA0, pix);
     GE(0xA8, ((pix >> 8) & 0xF0000) | (1 << tw_log2));
     GE(0xB8, (th_log2 << 8) | tw_log2);
-    GE(0xC6, 0x0101);
+    GE(0xC6, linear ? 0x0101 : 0x0000);
     GE(0xB0, pal); GE(0xB1, (pal >> 8) & 0xF0000); GE(0xC4, bits == 8 ? 32 : 2);
     GE(0xCB, 0);
-    tex_cur = 2; ext_pix = 0;                           // la próxima textura propia restaura formato y paleta
+    tex_cur = 2; ext_pix = pix; ext_pal = pal; ext_lin = linear;
+}
+void ui_game_tex_spr(int x, int y, int w, int h, int u0, int v0, int u1, int v1, u32 c) {
+    if (nvtx + 2 > MAX_VTX) return;
     Vtx *v = &vtx[nvtx];
-    v[0].u = u0; v[0].v = v0; v[0].color = c; v[0].x = x; v[0].y = y; v[0].z = 0;
-    v[1].u = u1; v[1].v = v1; v[1].color = c; v[1].x = x + w; v[1].y = y + h; v[1].z = 0;
+    v[0].u = (u16)u0; v[0].v = (u16)v0; v[0].color = c; v[0].x = (s16)x; v[0].y = (s16)y; v[0].z = 0;
+    v[1].u = (u16)u1; v[1].v = (u16)v1; v[1].color = c; v[1].x = (s16)(x + w); v[1].y = (s16)(y + h); v[1].z = 0;
     nvtx += 2;
     set_mode(1, 0);
     draw(6, v, 2);
+}
+void ui_game_tex_spr_begin(void) { gspr0 = nvtx; }
+void ui_game_tex_spr_add(int x, int y, int w, int h, int u0, int v0, int u1, int v1, u32 c) {
+    if (gspr0 < 0 || nvtx + 2 > MAX_VTX) return;
+    Vtx *v = &vtx[nvtx];
+    v[0].u = (u16)u0; v[0].v = (u16)v0; v[0].color = c; v[0].x = (s16)x; v[0].y = (s16)y; v[0].z = 0;
+    v[1].u = (u16)u1; v[1].v = (u16)v1; v[1].color = c; v[1].x = (s16)(x + w); v[1].y = (s16)(y + h); v[1].z = 0;
+    nvtx += 2;
+}
+void ui_game_tex_spr_end(void) {
+    if (gspr0 < 0) return;
+    int n = nvtx - gspr0;
+    if (n > 0) { set_mode(1, 0); draw(6, &vtx[gspr0], n); }
+    gspr0 = -1;
+}
+// Cuadrilátero texturizado arbitrario (esquinas TL, TR, BL, BR en tira de triángulos: soporta volteos, giros y curvas).
+void ui_game_tex_quad(const short xy[8], const short uv[8], u32 c) {
+    if (nvtx + 4 > MAX_VTX) return;
+    Vtx *v = &vtx[nvtx];
+    for (int i = 0; i < 4; i++) {
+        v[i].u = (u16)uv[i * 2]; v[i].v = (u16)uv[i * 2 + 1];
+        v[i].color = c; v[i].x = xy[i * 2]; v[i].y = xy[i * 2 + 1]; v[i].z = 0;
+    }
+    nvtx += 4;
+    set_mode(1, 0);
+    draw(4, v, 4);
+}
+void ui_game_tex(int x, int y, int w, int h, int u0, int v0, int u1, int v1, u32 pix, u32 pal, int tw_log2, int th_log2,
+                 int bits, int swz, u32 c) {
+    if (!valid_ptr(pix) || !valid_ptr(pal)) return;
+    ui_game_tex_bind(pix, pal, tw_log2, th_log2, bits, swz, 1);
+    ui_game_tex_spr(x, y, w, h, u0, v0, u1, v1, c);
 }
 void ui_flush(const void *p, int n) { sceKernelDcacheWritebackRange(p, n); }
 
@@ -481,7 +518,7 @@ static void neon_spr(int pal, int x, int y, int w, int h, int u, int v0, int uw,
 void ui_neon_begin(int dx, int dy, int set) {   // set: 0 = MainMenu, 1 = StartScreen
     const unsigned char *tx = set ? intro_tex : neon_tex;
     neon_set = set; nx = dx; ny = dy; neon_p = -1; spk0 = -1;
-    tex_cur = 2; ext_pix = 0;
+    tex_cur = 2; ext_pix = 0; ext_pal = 0; ext_lin = -1;
     GE(0xC3, 4); GE(0xC2, 0);
     GE(0xA0, (u32)tx); GE(0xA8, (((u32)tx >> 8) & 0xF0000) | 256);
     GE(0xB8, (8 << 8) | 8); GE(0xC6, 0x0101); GE(0xCB, 0);
