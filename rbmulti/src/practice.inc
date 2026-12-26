@@ -152,22 +152,19 @@ static void pr_draw_panel(void) {
 
 static void pr_draw_curtain(void) {
     char b[32], t[8];
-    ui_grad(0, 0, 480, 272, 0xFF140A10, 0xFF040204);                  // fondo vino casi negro, como los paneles
-    ui_rects_begin();
-    for (int yy = 0; yy < 272; yy += 3) ui_rects_add(0, yy, 480, 1, ((yy * 7) & 8) ? 0x0AFFFFFF : 0x05FFFFFF);
-    ui_rects_end();
+    ui_grad(0, 0, 480, 272, 0xFF140D06, 0xFF080503);
+    rbu_damask(0, 0, 480, 272);
     int w = 260, x = 240 - w / 2, y = 84;
-    slant_edge(x, y, w, 30, 10, C_GOLD, 0xFF2830E8, 0xFF080878);
-    glint(x, y, w, 30, 10, 120, 0);
-    ui_icon(x + 16, y + 4, 22, ICON_CLOCK, 0xFFFFFFFF);
-    tt(x + 44, tty(y, 30, 3, 4), T_CHROME, 0xFFFFFFFF, "MODO PRÁCTICA", 3, 4);
+    slant_edge(x, y, w, 28, 0, C_TEAL_HI, C_TEAL_DARK, C_TEAL_DEEP);
+    ui_icon(x + 14, y + 5, 18, ICON_CLOCK, C_CYAN);
+    tt(x + 40, tty(y, 28, 5, 8), T_CHROME, 0xFFFFFFFF, "MODO PRÁCTICA", 5, 8);
     rb_textc(240, 128, C_DIM, "Volviendo a");
     pr_mmss(t, pr_a);
     ttc(240, 142, T_GOLD, 0xFFFFFFFF, t, 1, 1);
     mini_snprintf(b, sizeof(b), "Vuelta %d", pr_loops + 1);
     rb_textc(240, 184, C_DIM, b);
-    for (int i = 0; i < 3; i++)                                       // puntos que se encienden por turnos (suave)
-        ui_circle(228 + i * 12, 212, 3, mixc(0x40FFFFFF, 0xFF30C8FF, wave8(45, -i * 15)));
+    for (int i = 0; i < 3; i++)
+        ui_circle(228 + i * 12, 212, 3, mixc(0x40FFFFFF, C_CYAN, wave8(45, -i * 15)));
 }
 
 static void pr_draw_hud(void) {
@@ -177,12 +174,12 @@ static void pr_draw_hud(void) {
     int w2 = ui_text_w(seg), w3 = ui_text_w(lp), wk = ui_text_w("SELECT");
     int w = 30 + w2 + 14 + w3 + 14 + wk + 16;
     int x = 240 - w / 2, y = 4;
-    slant_edge(x, y, w, 22, 7, C_GOLD, 0xE0181010, 0xE0060404);
-    ui_icon(x + 10, y + 3, 16, ICON_CLOCK, 0xFF30C8FF);
-    int tx = x + 30;
+    slant_edge(x, y, w, 22, 0, C_FRAME, 0xE81A1108, 0xE80A0603);
+    ui_icon(x + 8, y + 3, 16, ICON_CLOCK, C_CYAN);
+    int tx = x + 28;
     rb_text(tx, y + 3, C_GOLD, seg); tx += w2 + 14;
     rb_text(tx, y + 3, C_DIM, lp); tx += w3 + 14;
-    slant(tx - 4, y + 3, wk + 8, 16, 4, 0xFF505060, 0xFF202028);
+    ui_rect(tx - 4, y + 3, wk + 8, 16, C_TEAL_DARK);
     ui_text(tx, y + 3, 0xFFFFFFFF, "SELECT");
     // progreso dentro del tramo
     int s = pa_song_samples() / (PR_RATE / 10), a10 = pr_a * 10, b10 = pr_b * 10, pw = w - 20, done = 0;

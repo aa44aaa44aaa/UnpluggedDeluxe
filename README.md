@@ -22,15 +22,23 @@ Suite completa para **Rock Band Unplugged** (`ULUS10418`, ISO USA con CRC32 `FC1
 |---|---|
 | ![Logo UNPLUGGED DELUXE en pantalla de inicio](docs/img/titulo.jpg) | ![Menú principal con logo neón y fila MULTIJUGADOR](docs/img/menu.jpg) |
 
-| Canciones Custom 0-DLC con Ícono ⚡ | Multijugador LAN / Wi-Fi (2 Jugadores) |
+| Canciones Custom 0-DLC con Ícono ⚡ | Multijugador LAN / Wi-Fi (Interfaz Nativa) |
 |---|---|
-| ![Lista de canciones custom con ícono neón-cian](docs/img/customs.jpg) | ![Sala multijugador LAN/Wi-Fi](docs/img/multijugador.jpg) |
+| ![Lista de canciones custom con ícono neón-cian](docs/img/customs.jpg) | ![Sala multijugador LAN/Wi-Fi estilo nativo](docs/img/multijugador.jpg) |
+
+| Reparto de la Banda (COOP / VERSUS) | Editor de Efectos del Caos |
+|---|---|
+| ![Reparto de la banda estilo nativo Rock Band Unplugged](docs/img/reparto.jpg) | ![Editor de efectos del caos estilo nativo](docs/img/caos.jpg) |
 
 | RBU Studio — Importador y 5 Stems | RBU Studio — Editor Visual de 4 Carriles |
 |---|---|
 | ![Importador RBU Studio](docs/img/rbu-studio.jpg) | ![Editor visual 4 carriles RBU Studio](docs/img/rbu-studio-editor.jpg) |
 
 ### Novedades y Mejoras (`v2.8.0`)
+
+- **Interfaz Multijugador y Modo Práctica Rediseñada al Estilo Nativo de Rock Band Unplugged (`v2.8.0`):**
+  - Todos los paneles de `rbmulti` (Anfitrión/Invitado, ¡Conectado!, barra superior en Selección de Canción, Reparto de la Banda, Editor de Efectos del Caos, Resumen COOP/VERSUS, Ayuda y cortina/HUD de Práctica) fueron rediseñados para integrarse visualmente con el juego original: fondo damasco azul-petróleo oscuro, encabezados teal con filigrana ornamental, barras de selección oliva-dorado, íconos enmarcados y barra inferior nativa de controles PlayStation.
+  - Corrige además el solapamiento del título nativo `MULTIJUGADOR` en la versión USA `ULUS10418`.
 
 - **Logo Animado en Neón-Cian `UNPLUGGED ⚡ DELUXE` en Pantalla de Inicio y Menú Principal (`v2.8.0`):**
   - Borra en memoria el texto rojo original *"UNPLUGGED"* (oscureciendo los rojos de la paleta CLUT en RAM, sin modificar la ISO ni redistribuir archivos del juego) y renderiza por GPU PSP un letrero de neón-cian con rayo eléctrico **UNPLUGGED ⚡ DELUXE** usando atlas SDF propios (`tools/gen_neon_deluxe.py`).
@@ -212,15 +220,23 @@ All-in-one suite for **Rock Band Unplugged** (`ULUS10418`, US ISO CRC32 `FC17DAF
 |---|---|
 | ![Title screen neon logo](docs/img/titulo.jpg) | ![Main menu with neon logo and MULTIPLAYER row](docs/img/menu.jpg) |
 
-| 0-DLC Custom Songs with ⚡ Badge | 2-Player LAN / Wi-Fi Multiplayer |
+| 0-DLC Custom Songs with ⚡ Badge | 2-Player LAN / Wi-Fi Multiplayer (Native UI) |
 |---|---|
-| ![Custom songs with neon-cyan lightning icon](docs/img/customs.jpg) | ![2-player LAN/Wi-Fi multiplayer lobby](docs/img/multijugador.jpg) |
+| ![Custom songs with neon-cyan lightning icon](docs/img/customs.jpg) | ![Native-styled 2-player LAN/Wi-Fi lobby](docs/img/multijugador.jpg) |
+
+| Band Setup (COOP / VERSUS) | Chaos Effects Editor |
+|---|---|
+| ![Native Rock Band Unplugged band setup screen](docs/img/reparto.jpg) | ![Native-styled chaos effects editor](docs/img/caos.jpg) |
 
 | RBU Studio — Importer & 5-Stem Pipeline | RBU Studio — 4-Lane Visual Highway Editor |
 |---|---|
 | ![RBU Studio Importer](docs/img/rbu-studio.jpg) | ![RBU Studio 4-Lane Visual Editor](docs/img/rbu-studio-editor.jpg) |
 
 ### What's New & Improved (`v2.8.0`)
+
+- **Native Rock Band Unplugged UI Redesign for Multiplayer & Practice Panels (`v2.8.0`):**
+  - Redesigned every `rbmulti` screen (Host/Guest link dialogs, Connected status, Song Select top bar, Band Setup COOP/VERSUS, Chaos Effects Editor, Post-Song Summary, Help, and Practice HUD/curtain) to match the stock Rock Band Unplugged look: midnight-teal damask panels, ocean-teal filigree headers, olive-gold selection bars, clean framed badges, and native PlayStation bottom prompt bars.
+  - Also fixes the USA `ULUS10418` native `MULTIJUGADOR` header overlap animation.
 
 - **Animated Neon-Cyan `UNPLUGGED ⚡ DELUXE` In-Game Logo on Title & Main Menu (`v2.8.0`):**
   - Erases the stock red *"UNPLUGGED"* text directly in RAM (darkening red CLUT entries without modifying the ISO or redistributing game assets) and renders a PSP-GPU neon-cyan + lightning **UNPLUGGED ⚡ DELUXE** sign from custom SDF atlases (`tools/gen_neon_deluxe.py`).
