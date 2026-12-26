@@ -45,18 +45,27 @@ static int nm_back;                       // fotogramas de espera en el menú pr
 
 // Animaciones de la etiqueta de OPCIONES (ida: sube a cabecera; vuelta: baja a su fila). Sus claves de traslación son
 // relativas a la fila 3; mientras dura lo nuestro se desplazan para que salgan de la fila 5 y acaben en el mismo sitio.
-#define VT_ANIM      0x08C8DE28
 #define ANIM_UP      0xF2EE9143
 #define ANIM_DOWN    0x59E2C38C
 static u32 nm_kaddr[16], nm_kval[16]; static int nm_kn;
+static int nm_is_anim(u32 a, u32 hash) {
+    u32 vt = R32(a);
+    if (vt < 0x08B00000u || vt >= 0x08D50000u || (vt & 3)) return 0;
+    if (R32(a + 4) != hash) return 0;
+    u32 tr = R32(a + 8), kd = valid_ptr(tr) ? R32(tr + 4) : 0;
+    if (!valid_ptr(kd)) return 0;
+    u32 n = R32(kd), kp = R32(kd + 0xC);
+    return n >= 1 && n <= 6 && valid_ptr(kp);
+}
 static u32 nm_anim_find(u32 hash) {      // los objetos de animación viven en el montón; se buscan y se recuerdan
     static u32 cache[2], cache_h[2];
     for (int i = 0; i < 2; i++)
-        if (cache_h[i] == hash && valid_ptr(cache[i]) && R32(cache[i]) == VT_ANIM && R32(cache[i] + 4) == hash) return cache[i];
-    for (u32 a = 0x09000000; a < 0x09C00000; a += 4)
-        if (R32(a) == VT_ANIM && R32(a + 4) == hash) {
+        if (cache_h[i] == hash && valid_ptr(cache[i]) && nm_is_anim(cache[i], hash)) return cache[i];
+    for (u32 a = 0x09000000; a < 0x0A200000; a += 4)
+        if (R32(a + 4) == hash && nm_is_anim(a, hash)) {
             int i = cache_h[0] == hash || !cache_h[0] ? 0 : 1;
             cache[i] = a; cache_h[i] = hash;
+            logf("menu: anim %08x @ %08x (vt=%08x)", hash, a, R32(a));
             return a;
         }
     return 0;

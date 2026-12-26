@@ -1906,6 +1906,16 @@
     if (offInp) offInp.value = String(state.audioOffsetMs);
     refreshHeaderAndCounts();
     await syncStemsFromMeta(data.stems || {});
+    const reqTab = new URLSearchParams(window.location.search).get("tab");
+    if (reqTab) {
+      const tabBtn = document.querySelector(`.tab[data-tab="${reqTab}"]`);
+      if (tabBtn) tabBtn.click();
+    }
+    const reqMs = parseFloat(new URLSearchParams(window.location.search).get("t") || "");
+    if (!Number.isNaN(reqMs) && reqMs >= 0) {
+      state.playheadMs = reqMs;
+      state.viewStartMs = Math.max(0, reqMs - 1000);
+    }
     draw();
   }
 

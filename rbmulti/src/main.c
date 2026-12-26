@@ -5,7 +5,7 @@ PSP_MODULE_INFO("rbmulti", 0, 1, 0);
 
 int module_start(SceSize args, void *argp) {
     plugin_dir_init(args, argp);
-    logf("RBU Unstable (rbmulti v%d): arrancado (%s)", PLUGIN_VERSION, g_plugin_dir);
+    logf("UnpluggedDeluxe (rbmulti v%d): arrancado (%s)", PLUGIN_VERSION, g_plugin_dir);
     net_reserve_mem();
     recv_boot();
     if (hooks_install() == 0) net_start();

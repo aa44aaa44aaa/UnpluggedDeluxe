@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 RBU Studio — All-in-One Custom Song Importer, 4-Lane Visual Editor & PSP Packager
-for Rock Band Unplugged (UnpluggedDeluxe v2.4.1-fork).
+for Rock Band Unplugged (UnpluggedDeluxe v2.8.0).
 
 Zero external pip dependencies (pure Python stdlib + HTML5 Canvas / Web Audio).
 
@@ -877,7 +877,7 @@ def _run_cli_convert_inner(src: Path, args) -> int:
             print(f"[WARN] Audio build skipped: {exc}")
             print(f"       (.RBU is ready; place ffmpeg.exe + at3tool.exe in tools/rbu_studio/bin/ to auto-build .ATM)")
 
-    print(f"\nReady for PSP (UnpluggedDeluxe v2.4.1-fork): {dest}")
+    print(f"\nReady for PSP (UnpluggedDeluxe v2.8.0): {dest}")
     return 0
 
 

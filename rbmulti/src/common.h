@@ -217,6 +217,24 @@ int ui_text(int x, int y, u32 abgr, const char *utf8);       // devuelve el anch
 int ui_text_w(const char *utf8);
 void ui_textc(int cx, int y, u32 abgr, const char *utf8);    // centrado en cx
 void ui_textf(int x, int y, u32 abgr, const char *fmt, ...);
+// letrero de neón UNPLUGGED DELUXE (neon.inc / intro.inc)
+#define NEON_N 9
+enum { NP_CYAN, NP_DELUXE, NP_BOLT, NP_OFF_CYAN, NP_OFF_DELUXE, NP_LUZ, NP_BLA };
+void ui_neon_begin(int dx, int dy, int set);
+void ui_neon_move(int dx, int dy);
+void ui_neon_off(int i, float a);
+void ui_neon_on(int i, float k);
+void ui_neon_add(int i, int pal, float k);
+void ui_neon_light(int cx, int cy, int rx, int ry, float r, float g, float b, float k);
+void ui_neon_glow(int cx, int cy, int r, float cr, float g, float b, float k);
+void ui_neon_sparks_begin(void);
+void ui_neon_spark(float x, float y, float tx, float ty, float w, float r, float g, float b);
+void ui_neon_end(void);
+u32 ui_lum(float r, float g, float b, float k);
+void ui_fx_begin(int m);
+void ui_fx_v(float x, float y, u32 c);
+void ui_fx_cut(void);
+void ui_fx_end(void);
 void ui_end(void);                      // publica la lista (hilo principal)
 void ui_flip(void *fb, int bufw, int pixfmt);   // la encola (desde SetFrameBuf, sin esperar)
 int ui_used(void);

@@ -4034,6 +4034,8 @@ void mp_watchdog(void) {
 
 #include "practice.inc"
 #include "native_menu.inc"
+#include "neon.inc"
+#include "intro.inc"
 
 void mp_frame(void) {
     frame++;
@@ -4041,6 +4043,8 @@ void mp_frame(void) {
     u32 pressed = g_pad.pressed;
     g_combo_ok = 0; g_mirror = 0; g_radio = 0;
     ui_begin();
+    neon_frame();
+    intro_frame();
     menu_native_tick();
     dia_list_tick();
     pr_text_tick(phase == PH_OFF && pa_ok);    // «PRÁCTICA» en la pantalla de canción fallada
