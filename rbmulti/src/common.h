@@ -153,6 +153,38 @@ void net_sock_close(int s);
 int net_sock_send(int s, int port, const void *data, int len);   // al compañero, o difusión si aún no se conoce
 int net_sock_recv(int s, void *data, int maxlen);                // solo lo del compañero; 0 = nada
 
+// ---- Online Rooms & UDP Relay (Oracle Cloud / servidor en rbmulti.ini) ----
+#define RBMO_MAX_ROOMS 8
+typedef struct {
+    u16 code;
+    u16 age_s;
+    char name[13];
+} OnlineRoom;
+enum {
+    OL_IDLE = 0, OL_CREATING, OL_WAITING, OL_LISTING, OL_JOINING, OL_PAIRED, OL_ERROR
+};
+enum {
+    OL_ERR_NONE = 0, OL_ERR_NOT_FOUND = 1, OL_ERR_FULL = 2, OL_ERR_TIMEOUT = 3, OL_ERR_NO_SERVER = 4
+};
+extern volatile int g_ol_mode;          // 0 = LAN, 1 = Online (salas/relay)
+extern volatile int g_ol_state;         // ver OL_*
+extern volatile int g_ol_err;           // ver OL_ERR_*
+extern volatile u16 g_ol_code;          // código de sala activo (1000..9999)
+extern volatile int g_ol_p2p;           // 1 = conexión directa P2P, 0 = relay UDP
+extern volatile int g_ol_room_n;        // salas públicas abiertas (0..8)
+extern OnlineRoom   g_ol_rooms[RBMO_MAX_ROOMS];
+extern char         g_ol_server_str[32];
+extern char         g_ol_player_name[13];
+void net_set_lan(void);
+void net_online_browse(void);
+void net_online_create(int is_public);
+void net_online_join(u16 code);
+void net_online_leave(void);
+void net_online_poll(void);             // llamado en cada fotograma desde el hilo principal
+void net_online_set_relay(u32 ip_be, u16 port, int save_ini);
+u32  net_get_relay_ip(void);
+u16  net_get_relay_port(void);
+
 // ---- practice_audio.c (modo práctica: salto dentro de la canción) ----
 extern volatile int pa_req_target;      // pedir salto a esta posición (muestras, 44100/s)
 extern volatile int pa_clock_pending;   // ≠ 0 mientras se salta

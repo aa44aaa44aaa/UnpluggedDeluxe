@@ -9,7 +9,7 @@
 
 enum { ROLE_NONE, ROLE_HOST, ROLE_CLIENT };
 enum {
-    PH_OFF, PH_MENU, PH_LINK, PH_PICK, PH_SETUP, PH_LOAD, PH_HOLD, PH_PLAY, PH_PAUSE, PH_END, PH_KEEP
+    PH_OFF, PH_MENU, PH_LAN_MENU, PH_ONLINE, PH_LINK, PH_PICK, PH_SETUP, PH_LOAD, PH_HOLD, PH_PLAY, PH_PAUSE, PH_END, PH_KEEP
 };
 enum { CMD_NONE, CMD_RESUME, CMD_ABANDON };
 
@@ -410,6 +410,8 @@ static void leave(const char *why) {
     g_block_input = 0; mac = 0; resume_frames = -1;
     rel_mask = PSP_CTRL_CIRCLE; g_mask_buttons |= rel_mask;   // el ○ de «cancelar» no debe llegar al juego como ATRÁS
     if (unpause) macro_run(mac_resume);                               // REANUDAR: el cursor del juego puede estar en otra fila
+    net_online_leave();
+    net_set_lan();
     net_request(0);
     if (g_recv_n && ui_stack_has("QuickPlaySelect") && !ui_stack_has("HUD")) { phase = PH_KEEP; keep_stage = 0; g_block_input = 1; keep_t = 0; }
 }
@@ -1061,7 +1063,267 @@ static void draw_menu(void) {
         ui_textc(240, 253, 0xFFE0E0E0, h); }
 }
 
+// ---- Selector LAN (Crear / Unirse en red local) y Lobby Online (Salas 4 dígitos + Relay Oracle Cloud) ----
+static int lan_cur;
+static int ol_cur, ol_sub;            // ol_sub: 0 = lobby principal, 1 = teclado código 4 dígitos, 2 = editor IP servidor
+static u8  ol_digits[4] = {1, 0, 0, 0};
+static int ol_dpos;
+static u8  ol_ip[4];
+static int ol_ipos;
+static int ol_pub_created;
+
+static void lan_open(void) {
+    net_set_lan();
+    lan_cur = 0;
+    phase = PH_LAN_MENU;
+    g_block_input = 1;
+}
+
+static void ol_open(void) {
+    ol_cur = 0; ol_sub = 0; ol_dpos = 0;
+    u32 rip = net_get_relay_ip();
+    memcpy(ol_ip, &rip, 4);
+    ol_ipos = 0;
+    phase = PH_ONLINE;
+    g_block_input = 1;
+    net_online_browse();
+}
+
+static void lan_menu_tick(u32 pressed) {
+    if (pressed & (PSP_CTRL_UP | PSP_CTRL_DOWN)) lan_cur ^= 1;
+    if (pressed & PSP_CTRL_CIRCLE) {
+        phase = PH_OFF; g_block_input = 0;
+        rel_mask = PSP_CTRL_CIRCLE; g_mask_buttons |= rel_mask;
+        return;
+    }
+    if (pressed & PSP_CTRL_CROSS) {
+        net_set_lan();
+        start_session(lan_cur == 0 ? ROLE_HOST : ROLE_CLIENT);
+        return;
+    }
+    rbu_draw_popup_band(66, 146, "LOCAL (LAN)");
+    static const char *const opts[2] = {"CREAR PARTIDA", "UNIRSE A UNA PARTIDA"};
+    static const char *const subs[2] = {"Anfitrión · tú eliges las canciones", "Invitado · busca la partida en tu Wi-Fi"};
+    static const int icos[2] = {ICON_CROWN, ICON_LINK};
+    for (int i = 0; i < 2; i++) {
+        int y = 112 + i * 32, sel = (i == lan_cur);
+        if (sel) rbu_draw_highlight(96, y - 4, 288, 26);
+        ui_icon(118, y - 1, 20, icos[i], sel ? C_CYAN : 0xFF88929Au);
+        rbu_ftext_sh(RF_LARGE, 148, y - 2, sel ? 0xFFFFFFFFu : 0xFFD0D4D8u, opts[i], 19, 31);
+    }
+    rbu_ftextc(RF_LIST, 240, 182, C_DIM, subs[lan_cur & 1], 1, 1);
+    rbu_draw_helpbar("○ VOLVER", "", "× ELEGIR");
+}
+
+static void online_tick(u32 pressed) {
+    char b[96], cnt_s[24];
+    int total_rows = 3 + g_ol_room_n;
+    if (ol_cur >= total_rows) ol_cur = total_rows - 1;
+    if (ol_cur < 0) ol_cur = 0;
+
+    if (ol_sub == 1) {
+        // Modal: ingresar código de sala de 4 dígitos
+        if (pressed & PSP_CTRL_LEFT)  ol_dpos = (ol_dpos + 3) & 3;
+        if (pressed & PSP_CTRL_RIGHT) ol_dpos = (ol_dpos + 1) & 3;
+        if (pressed & PSP_CTRL_UP) {
+            int mn = (ol_dpos == 0) ? 1 : 0;
+            ol_digits[ol_dpos] = (u8)((ol_digits[ol_dpos] >= 9) ? mn : ol_digits[ol_dpos] + 1);
+        }
+        if (pressed & PSP_CTRL_DOWN) {
+            int mn = (ol_dpos == 0) ? 1 : 0;
+            ol_digits[ol_dpos] = (u8)((ol_digits[ol_dpos] <= mn) ? 9 : ol_digits[ol_dpos] - 1);
+        }
+        if (pressed & PSP_CTRL_CIRCLE) { ol_sub = 0; }
+        else if (pressed & PSP_CTRL_CROSS) {
+            u16 code = (u16)(ol_digits[0] * 1000 + ol_digits[1] * 100 + ol_digits[2] * 10 + ol_digits[3]);
+            ol_sub = 0;
+            net_online_join(code);
+            start_session(ROLE_CLIENT);
+            return;
+        }
+    } else if (ol_sub == 2) {
+        // Modal: editar IP del servidor Oracle Cloud (se guarda en rbmulti.ini)
+        if (pressed & PSP_CTRL_LEFT)  ol_ipos = (ol_ipos + 3) & 3;
+        if (pressed & PSP_CTRL_RIGHT) ol_ipos = (ol_ipos + 1) & 3;
+        if (pressed & PSP_CTRL_UP)       ol_ip[ol_ipos] = (u8)((ol_ip[ol_ipos] + 1) & 0xFF);
+        if (pressed & PSP_CTRL_DOWN)     ol_ip[ol_ipos] = (u8)((ol_ip[ol_ipos] + 255) & 0xFF);
+        if (pressed & PSP_CTRL_RTRIGGER) ol_ip[ol_ipos] = (u8)((ol_ip[ol_ipos] + 10) & 0xFF);
+        if (pressed & PSP_CTRL_LTRIGGER) ol_ip[ol_ipos] = (u8)((ol_ip[ol_ipos] + 246) & 0xFF);
+        if (pressed & PSP_CTRL_CIRCLE) { ol_sub = 0; }
+        else if (pressed & PSP_CTRL_CROSS) {
+            u32 nip = 0; memcpy(&nip, ol_ip, 4);
+            net_online_set_relay(nip, net_get_relay_port(), 1);
+            ol_sub = 0;
+            net_online_browse();
+            set_toast("Servidor online guardado");
+        }
+    } else {
+        if (pressed & PSP_CTRL_UP)   ol_cur = (ol_cur + total_rows - 1) % total_rows;
+        if (pressed & PSP_CTRL_DOWN) ol_cur = (ol_cur + 1) % total_rows;
+        if (pressed & PSP_CTRL_SQUARE) {
+            u32 rip = net_get_relay_ip();
+            memcpy(ol_ip, &rip, 4);
+            ol_ipos = 0; ol_sub = 2;
+        } else if (pressed & PSP_CTRL_CIRCLE) {
+            net_online_leave();
+            net_set_lan();
+            net_request(0);
+            phase = PH_OFF; g_block_input = 0;
+            rel_mask = PSP_CTRL_CIRCLE; g_mask_buttons |= rel_mask;
+            return;
+        } else if (pressed & PSP_CTRL_CROSS) {
+            if (ol_cur == 0 || ol_cur == 1) {
+                ol_pub_created = (ol_cur == 0);
+                net_online_create(ol_pub_created);
+                start_session(ROLE_HOST);
+                return;
+            } else if (ol_cur == 2) {
+                if (ol_digits[0] < 1) ol_digits[0] = 1;
+                ol_dpos = 0; ol_sub = 1;
+            } else if (ol_cur - 3 < g_ol_room_n) {
+                u16 code = g_ol_rooms[ol_cur - 3].code;
+                net_online_join(code);
+                start_session(ROLE_CLIENT);
+                return;
+            }
+        }
+    }
+
+    // ---- Dibujo oficial 2 paneles estilo QuickPlaySelect ----
+    rbu_draw_screen_bg();
+    mini_snprintf(b, sizeof(b), "SERVIDOR: %s", g_ol_server_str);
+    rbu_draw_header("MULTIJUGADOR ONLINE", b);
+
+    // Panel izquierdo: estado de conexión + ayuda contextual
+    rbu_draw_ornate_panel(24, 61, 146, 180, 0);
+    if (g_net_state != NET_READY) mini_snprintf(cnt_s, sizeof(cnt_s), "CONECTANDO");
+    else mini_snprintf(cnt_s, sizeof(cnt_s), "%d SALA%s", g_ol_room_n, g_ol_room_n == 1 ? "" : "S");
+    rbu_draw_swirl_box(30, 79, 134, 22, cnt_s);
+    {
+        const char *ns = net_status();
+        const char *st = ns ? ns : (g_ol_err == OL_ERR_NO_SERVER ? "Configura la IP con □" : "En línea · listo");
+        u32 sc = ns ? C_GOLD : (g_ol_err == OL_ERR_NO_SERVER ? C_WARN : C_OK);
+        rbu_ftext_sh(RF_LIST, 32, 112, 0xFF959595u, "Estado:", 7, 8);
+        rbu_wrap_text(RF_LIST, 32, 124, 130, 12, sc, st, 13, 16, 2);
+
+        const char *tip = ol_cur == 0 ? "Crea una sala visible para todos y recibe un código de 4 dígitos."
+                        : ol_cur == 1 ? "Crea una sala privada: solo puede entrar quien tenga el código."
+                        : ol_cur == 2 ? "Escribe el código de 4 dígitos que te pasó tu amigo."
+                        : "Pulsa × para unirte directo a esta sala pública.";
+        rbu_wrap_text(RF_LIST, 32, 158, 130, 12, 0xFFC8D0D6u, tip, 13, 16, 4);
+        rbu_ftext_sh(RF_LIST, 32, 220, C_DIM, "□ Cambiar servidor", 13, 16);
+    }
+
+    // Panel derecho: acciones + salas abiertas en vivo
+    rbu_draw_ornate_panel(178, 61, 278, 180, 1);
+    rbu_draw_scrollbar(446, 68, 164, ol_cur, 1, total_rows);
+    rbu_draw_catbar(182, 63, 260, 15, "SALAS ONLINE", "");
+    static const char *const act[3] = {"CREAR SALA PÚBLICA", "CREAR SALA PRIVADA", "UNIRSE POR CÓDIGO"};
+    static const int aico[3] = {ICON_CROWN, ICON_STAR, ICON_LINK};
+    for (int i = 0; i < 3; i++) {
+        int y = 80 + i * 18, sel = (ol_cur == i && ol_sub == 0);
+        if (sel) rbu_draw_highlight(182, y, 260, 17);
+        ui_icon(188, y + 2, 13, aico[i], sel ? C_CYAN : 0xFF88929Au);
+        rbu_ftext_sh(RF_LIST, 206, y, sel ? 0xFFFFFFFFu : 0xFFD8DCE0u, act[i], 1, 1);
+    }
+    rbu_draw_catbar(182, 138, 260, 15, "SALAS ABIERTAS", g_ol_room_n ? "(× UNIRSE)" : "(VACÍO)");
+    if (g_ol_room_n == 0) {
+        rbu_ftextc(RF_LIST, 312, 176, C_DIM, g_net_state == NET_READY ? "No hay salas públicas abiertas" : "Conectando al servidor...", 13, 16);
+    } else {
+        int maxv = g_ol_room_n > 5 ? 5 : g_ol_room_n;
+        for (int i = 0; i < maxv; i++) {
+            int r = 3 + i, y = 155 + i * 16, sel = (ol_cur == r && ol_sub == 0);
+            if (sel) rbu_draw_highlight(182, y, 260, 16);
+            mini_snprintf(b, sizeof(b), "#%04d  %s", (int)g_ol_rooms[i].code, g_ol_rooms[i].name[0] ? g_ol_rooms[i].name : "ROCKER");
+            rbu_ftext_sh(RF_LIST, 190, y - 1, sel ? C_GOLD : 0xFFE0E4E8u, b, 1, 1);
+            mini_snprintf(b, sizeof(b), "%ds", (int)g_ol_rooms[i].age_s);
+            rbu_ftext_sh(RF_LIST, 434 - rbu_fw(RF_LIST, b, 13, 16), y - 1, C_DIM, b, 13, 16);
+        }
+    }
+
+    // Sub-modales oficiales encima del lobby
+    if (ol_sub == 1) {
+        rbu_draw_popup_band(66, 144, "CÓDIGO DE SALA");
+        rbu_ftextc(RF_LIST, 240, 106, C_DIM, "Introduce los 4 dígitos de tu amigo", 1, 1);
+        for (int i = 0; i < 4; i++) {
+            int bx = 148 + i * 48, by = 128, sel = (i == ol_dpos);
+            ui_rect(bx, by, 38, 42, sel ? 0xE81C444Cu : 0xD00B0F14u);
+            ui_rect(bx, by, 38, 2, sel ? C_GOLD : 0x80808890u);
+            ui_rect(bx, by + 40, 38, 2, sel ? C_GOLD : 0x80808890u);
+            char ds[4]; ds[0] = (char)('0' + ol_digits[i]); ds[1] = 0;
+            if (g_rf[RF_TITLE].tab) rbu_ftextc(RF_TITLE, bx + 19, by + 6, sel ? C_GOLD : 0xFFFFFFFFu, ds, 28, 39);
+            else rbu_ftextc(RF_LARGE, bx + 19, by + 8, sel ? C_GOLD : 0xFFFFFFFFu, ds, 24, 31);
+        }
+        rbu_ftextc(RF_LIST, 240, 180, C_DIM, "◄ ► DÍGITO    ▲ ▼ CAMBIAR", 13, 16);
+        rbu_draw_helpbar("○ VOLVER", "", "× UNIRSE A SALA");
+        return;
+    }
+    if (ol_sub == 2) {
+        rbu_draw_popup_band(62, 152, "SERVIDOR ONLINE");
+        rbu_ftextc(RF_LIST, 240, 102, C_DIM, "IP pública del servidor (Oracle Cloud / propio)", 1, 1);
+        for (int i = 0; i < 4; i++) {
+            int bx = 104 + i * 70, by = 126, sel = (i == ol_ipos);
+            ui_rect(bx, by, 56, 36, sel ? 0xE81C444Cu : 0xD00B0F14u);
+            ui_rect(bx, by, 56, 2, sel ? C_GOLD : 0x80808890u);
+            ui_rect(bx, by + 34, 56, 2, sel ? C_GOLD : 0x80808890u);
+            char os[8]; mini_snprintf(os, sizeof(os), "%d", (int)ol_ip[i]);
+            rbu_ftextc(RF_LARGE, bx + 28, by + 7, sel ? C_GOLD : 0xFFFFFFFFu, os, 20, 31);
+            if (i < 3) rbu_ftextc(RF_LARGE, bx + 63, by + 12, C_DIM, ".", 20, 31);
+        }
+        rbu_ftextc(RF_LIST, 240, 174, C_DIM, "◄ ► BLOQUE   ▲ ▼ ±1   " BTN_L " " BTN_R " ±10", 13, 16);
+        rbu_draw_helpbar("○ CANCELAR", "", "× GUARDAR IP");
+        return;
+    }
+
+    rbu_draw_helpbar("○ VOLVER", "□ SERVIDOR", "× ELEGIR");
+}
+
 static void draw_link(void) {
+    if (g_ol_mode) {
+        char buf[80];
+        rbu_draw_popup_band(62, 154, role == ROLE_HOST ? "SALA ONLINE" : "UNIENDO A SALA");
+        const char *ns = net_status();
+        if (ns) {
+            rbu_ftextc(RF_MED, 240, 130, C_GOLD, ns, 7, 8);
+            rbu_draw_helpbar("○ CANCELAR", "", "");
+            return;
+        }
+        if (g_ol_state == OL_ERROR) {
+            const char *em = g_ol_err == OL_ERR_NOT_FOUND ? "Esa sala no existe o ya se cerró"
+                           : g_ol_err == OL_ERR_FULL      ? "Esa sala ya está llena"
+                           : g_ol_err == OL_ERR_NO_SERVER ? "No hay IP de servidor configurada"
+                           : "El servidor online no responde";
+            rbu_ftextc(RF_MED, 240, 124, C_WARN, em, 7, 8);
+            mini_snprintf(buf, sizeof(buf), "Servidor: %s", g_ol_server_str);
+            rbu_ftextc(RF_LIST, 240, 154, C_DIM, buf, 1, 1);
+            rbu_draw_helpbar("○ VOLVER", "", "");
+            return;
+        }
+        if (role == ROLE_HOST && g_ol_state == OL_WAITING && g_ol_code) {
+            mini_snprintf(buf, sizeof(buf), "CÓDIGO: %04d", (int)g_ol_code);
+            if (g_rf[RF_TITLE].tab) rbu_ftextc(RF_TITLE, 240, 112, C_GOLD, buf, 28, 39);
+            else rbu_ftextc(RF_LARGE, 240, 114, C_GOLD, buf, 24, 31);
+            static const char *dots[4] = {"", ".", "..", "..."};
+            mini_snprintf(buf, sizeof(buf), "Esperando a tu compañero%s", dots[(link_dots / 20) & 3]);
+            rbu_ftextc(RF_MED, 240, 152, 0xFFEAECEEu, buf, 7, 8);
+            rbu_ftextc(RF_LIST, 240, 176, C_DIM, ol_pub_created ? "Sala pública · visible en la lista" : "Sala privada · comparte el código", 1, 1);
+            rbu_draw_helpbar("○ CANCELAR", "", "");
+            return;
+        }
+        static const char *dots[4] = {"", ".", "..", "..."};
+        if (g_ol_state == OL_PAIRED) {
+            mini_snprintf(buf, sizeof(buf), "Sala %04d emparejada · enlazando%s", (int)g_ol_code, dots[(link_dots / 15) & 3]);
+        } else if (role == ROLE_HOST) {
+            mini_snprintf(buf, sizeof(buf), "Creando sala en el servidor%s", dots[(link_dots / 18) & 3]);
+        } else {
+            mini_snprintf(buf, sizeof(buf), "Entrando en la sala %04d%s", (int)g_ol_code, dots[(link_dots / 18) & 3]);
+        }
+        rbu_ftextc(RF_MED, 240, 130, C_CYAN, buf, 7, 8);
+        mini_snprintf(buf, sizeof(buf), "Servidor: %s", g_ol_server_str);
+        rbu_ftextc(RF_LIST, 240, 158, C_DIM, buf, 1, 1);
+        rbu_draw_helpbar("○ CANCELAR", "", "");
+        return;
+    }
     panel_ico(0, 68, 480, 144, ICON_LINK, role == ROLE_HOST ? "ANFITRIÓN" : "INVITADO");
     const char *st = net_status();
     char buf[64];
@@ -4258,7 +4520,8 @@ void mp_frame(void) {
     pr_text_tick(phase == PH_OFF && pa_ok);    // «PRÁCTICA» en la pantalla de canción fallada
     pm_native_tick();
 
-    // red
+    // red (señalización online + tráfico de partida)
+    net_online_poll();
     if (role != ROLE_NONE && g_net_state == NET_READY) {
         static Pkt rx;
         static u16 last_tx_head;
@@ -4276,7 +4539,9 @@ void mp_frame(void) {
     // (si no, el ○ de «Volver» llegaba al menú principal como ATRÁS y volvía a la pantalla de título).
     rel_mask &= g_pad.buttons;
     g_mask_buttons |= rel_mask;
+    int prev_ph = phase;
     nm_frame(pressed);                          // menú del multijugador = pantalla OPCIONES del juego
+    if (phase != prev_ph) pressed = 0;          // la × que abrió PH_ONLINE / PH_LAN_MENU no debe activar su fila 0 en el mismo fotograma
     if (phase != PH_PLAY) { g_shake_x = g_shake_y = 0; g_cam_on = 0; }
 
     switch (phase) {
@@ -4315,9 +4580,26 @@ void mp_frame(void) {
         draw_menu();
         break;
 
+    case PH_LAN_MENU:
+        lan_menu_tick(pressed);
+        break;
+
+    case PH_ONLINE:
+        online_tick(pressed);
+        break;
+
     case PH_LINK:
         link_dots++;
-        if (pressed & PSP_CTRL_CIRCLE) { leave("cancelado"); break; }
+        if (pressed & PSP_CTRL_CIRCLE) {
+            if (g_ol_mode) {
+                role = ROLE_NONE; session = 0; peer_valid = 0;
+                net_online_leave();
+                ol_open();
+            } else {
+                leave("cancelado");
+            }
+            break;
+        }
         if (peer_valid) {
             phase = PH_PICK;
             if (role == ROLE_HOST) {

@@ -12,8 +12,8 @@
 // que baja la etiqueta a la fila 5. Al terminar se repone todo.
 static const char *const NM_ROWS[] = {"Controls", "AudioSettings", "OtherOptions"};
 static const u32 NM_ROW_TXT[] = {0x26C, 0x26D, 0x26E};
-static const char *const NM_ES[] = {"CREAR PARTIDA", "UNIRSE A UNA PARTIDA", "SALIR"};
-static const char *const NM_EN[] = {"HOST A GAME", "JOIN A GAME", "EXIT"};
+static const char *const NM_ES[] = {"ONLINE (INTERNET)", "LOCAL (LAN)", "SALIR"};
+static const char *const NM_EN[] = {"ONLINE (ROOMS)", "LOCAL (LAN)", "EXIT"};
 #define TXT_OPTIONS 0x1CC
 #define TXT_STORE 0x1CE
 static int nm_on, nm_k, nm_leaving, nm_wait;
@@ -200,10 +200,11 @@ static void nm_frame(u32 pressed) {
         if (phase == PH_OFF) {                   // la × es nuestra; ○ (ATRÁS) lo hace el juego
             if (pressed & PSP_CTRL_CROSS) {
                 int s = ui_menu_sel();
-                if (s == 0 || s == 1) { g_block_input = 1; start_session(s == 0 ? ROLE_HOST : ROLE_CLIENT); }
+                if (s == 0) { ol_open(); }
+                else if (s == 1) { lan_open(); }
                 else if (s == 2) { g_inject_make = PSP_CTRL_CIRCLE; nm_leaving = 1; }
             }
-        } else if (phase != PH_LINK && !nm_leaving && !macro_busy()) {
+        } else if (phase != PH_LINK && phase != PH_ONLINE && phase != PH_LAN_MENU && !nm_leaving && !macro_busy()) {
             g_inject_make = PSP_CTRL_CIRCLE; nm_leaving = 1;     // enlazados: de vuelta al menú principal (allí sigue el flujo)
         }
     } else if (top_is("MainMenu") && nm_k > 0) {
