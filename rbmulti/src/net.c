@@ -49,7 +49,7 @@ volatile u16 g_ol_code;
 volatile int g_ol_p2p;
 volatile int g_ol_room_n;
 OnlineRoom   g_ol_rooms[RBMO_MAX_ROOMS];
-char         g_ol_server_str[32];
+char         g_ol_server_str[48];
 char         g_ol_player_name[13] = "ROCKER";
 char         g_ol_my_cc[3] = "--";
 char         g_ol_peer_cc[3] = "--";
@@ -116,8 +116,13 @@ static int parse_int_s(const char *s) {
     return neg ? -v : v;
 }
 
+static int is_official_cfg(void) {
+    return cfg_relay_ip == parse_ip(DEFAULT_RELAY_IP) && cfg_relay_port == DEFAULT_RELAY_PORT;
+}
+
 static void fmt_relay_str(void) {
     if (!cfg_relay_ip) { strncpy(g_ol_server_str, "SIN CONFIGURAR", sizeof(g_ol_server_str) - 1); return; }
+    if (is_official_cfg()) { strncpy(g_ol_server_str, "Servidor Oficial Deluxe Unplugged", sizeof(g_ol_server_str) - 1); return; }
     const u8 *b = (const u8 *)&cfg_relay_ip;
     mini_snprintf(g_ol_server_str, sizeof(g_ol_server_str), "%d.%d.%d.%d:%d", b[0], b[1], b[2], b[3], (int)cfg_relay_port);
 }
@@ -184,7 +189,7 @@ static void save_net_ini(void) {
     char ipath[192], buf[512];
     plugin_path(ipath, sizeof(ipath), "rbmulti.ini");
     int len = 0;
-    if (cfg_relay_ip) {
+    if (cfg_relay_ip && !is_official_cfg()) {
         const u8 *r = (const u8 *)&cfg_relay_ip;
         len += mini_snprintf(buf + len, sizeof(buf) - len, "relay_ip = %d.%d.%d.%d\r\nrelay_port = %d\r\n",
                              r[0], r[1], r[2], r[3], (int)cfg_relay_port);
@@ -206,14 +211,20 @@ static void save_net_ini(void) {
 
 u32 net_get_relay_ip(void) { load_net_ini(); return cfg_relay_ip; }
 u16 net_get_relay_port(void) { load_net_ini(); return cfg_relay_port; }
+int net_is_official_relay(void) { load_net_ini(); return is_official_cfg(); }
 
 void net_online_set_relay(u32 ip_be, u16 port, int save_ini) {
     load_net_ini();
     cfg_relay_ip = ip_be;
     if (port > 0) cfg_relay_port = port;
+    g_ol_srv_rtt_ms = -1;
     fmt_relay_str();
     if (save_ini) save_net_ini();
     logf("net: servidor online -> %s", g_ol_server_str);
+}
+
+void net_online_set_official(int save_ini) {
+    net_online_set_relay(parse_ip(DEFAULT_RELAY_IP), DEFAULT_RELAY_PORT, save_ini);
 }
 
 static void ol_send_raw(int s, u32 ip_be, u16 port_be, const void *data, int len) {

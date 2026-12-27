@@ -174,7 +174,7 @@ extern volatile u16 g_ol_code;          // código de sala activo (1000..9999)
 extern volatile int g_ol_p2p;           // 1 = conexión directa P2P, 0 = relay UDP
 extern volatile int g_ol_room_n;        // salas públicas abiertas (0..8)
 extern OnlineRoom   g_ol_rooms[RBMO_MAX_ROOMS];
-extern char         g_ol_server_str[32];
+extern char         g_ol_server_str[48];
 extern char         g_ol_player_name[13];
 extern char         g_ol_my_cc[3];      // código país ISO-2 propio (auto GeoIP del servidor o rbmulti.ini)
 extern char         g_ol_peer_cc[3];    // código país ISO-2 del compañero
@@ -188,6 +188,8 @@ void net_online_join(u16 code);
 void net_online_leave(void);
 void net_online_poll(void);             // llamado en cada fotograma desde el hilo principal
 void net_online_set_relay(u32 ip_be, u16 port, int save_ini);
+void net_online_set_official(int save_ini);
+int  net_is_official_relay(void);
 u32  net_get_relay_ip(void);
 u16  net_get_relay_port(void);
 

@@ -1079,11 +1079,12 @@ static void draw_menu(void) {
 
 // ---- Selector LAN (Crear / Unirse en red local) y Lobby Online (Salas 4 dígitos + Relay Oracle Cloud) ----
 static int lan_cur;
-static int ol_cur, ol_sub;            // ol_sub: 0 = lobby principal, 1 = teclado código 4 dígitos, 2 = editor IP servidor
+static int ol_cur, ol_sub;            // ol_sub: 0 = lobby principal, 1 = teclado código 4 dígitos, 2 = selector servidor oficial/privado
 static u8  ol_digits[4] = {1, 0, 0, 0};
 static int ol_dpos;
 static u8  ol_ip[4];
 static int ol_ipos;
+static int ol_srv_mode;               // 0 = Servidor Oficial Deluxe Unplugged, 1 = Servidor Privado (IP personalizada)
 static int ol_pub_created;
 
 static void lan_open(void) {
@@ -1156,20 +1157,33 @@ static void online_tick(u32 pressed) {
             return;
         }
     } else if (ol_sub == 2) {
-        // Modal: editar IP del servidor Oracle Cloud (se guarda en rbmulti.ini)
-        if (pressed & PSP_CTRL_LEFT)  ol_ipos = (ol_ipos + 3) & 3;
-        if (pressed & PSP_CTRL_RIGHT) ol_ipos = (ol_ipos + 1) & 3;
-        if (pressed & PSP_CTRL_UP)       ol_ip[ol_ipos] = (u8)((ol_ip[ol_ipos] + 1) & 0xFF);
-        if (pressed & PSP_CTRL_DOWN)     ol_ip[ol_ipos] = (u8)((ol_ip[ol_ipos] + 255) & 0xFF);
-        if (pressed & PSP_CTRL_RTRIGGER) ol_ip[ol_ipos] = (u8)((ol_ip[ol_ipos] + 10) & 0xFF);
-        if (pressed & PSP_CTRL_LTRIGGER) ol_ip[ol_ipos] = (u8)((ol_ip[ol_ipos] + 246) & 0xFF);
+        // Modal: elegir entre Servidor Oficial Deluxe Unplugged o Servidor Privado (IP personalizada)
+        if (pressed & PSP_CTRL_TRIANGLE) {
+            ol_srv_mode ^= 1;
+        } else if (ol_srv_mode == 0) {
+            if (pressed & (PSP_CTRL_LEFT | PSP_CTRL_RIGHT)) ol_srv_mode = 1;
+        } else {
+            if (pressed & PSP_CTRL_LEFT)     ol_ipos = (ol_ipos + 3) & 3;
+            if (pressed & PSP_CTRL_RIGHT)    ol_ipos = (ol_ipos + 1) & 3;
+            if (pressed & PSP_CTRL_UP)       ol_ip[ol_ipos] = (u8)((ol_ip[ol_ipos] + 1) & 0xFF);
+            if (pressed & PSP_CTRL_DOWN)     ol_ip[ol_ipos] = (u8)((ol_ip[ol_ipos] + 255) & 0xFF);
+            if (pressed & PSP_CTRL_RTRIGGER) ol_ip[ol_ipos] = (u8)((ol_ip[ol_ipos] + 10) & 0xFF);
+            if (pressed & PSP_CTRL_LTRIGGER) ol_ip[ol_ipos] = (u8)((ol_ip[ol_ipos] + 246) & 0xFF);
+        }
         if (pressed & PSP_CTRL_CIRCLE) { ol_sub = 0; }
         else if (pressed & PSP_CTRL_CROSS) {
-            u32 nip = 0; memcpy(&nip, ol_ip, 4);
-            net_online_set_relay(nip, net_get_relay_port(), 1);
-            ol_sub = 0;
-            net_online_browse();
-            set_toast("Servidor online guardado");
+            if (ol_srv_mode == 0) {
+                net_online_set_official(1);
+                ol_sub = 0;
+                net_online_browse();
+                set_toast("Servidor Oficial activado");
+            } else {
+                u32 nip = 0; memcpy(&nip, ol_ip, 4);
+                net_online_set_relay(nip, net_get_relay_port(), 1);
+                ol_sub = 0;
+                net_online_browse();
+                set_toast("Servidor privado guardado");
+            }
         }
     } else {
         if (pressed & PSP_CTRL_UP)   ol_cur = (ol_cur + total_rows - 1) % total_rows;
@@ -1177,6 +1191,7 @@ static void online_tick(u32 pressed) {
         if (pressed & PSP_CTRL_SQUARE) {
             u32 rip = net_get_relay_ip();
             memcpy(ol_ip, &rip, 4);
+            ol_srv_mode = net_is_official_relay() ? 0 : 1;
             ol_ipos = 0; ol_sub = 2;
         } else if (pressed & PSP_CTRL_CIRCLE) {
             net_online_leave();
@@ -1204,12 +1219,18 @@ static void online_tick(u32 pressed) {
     }
 
     // ---- Dibujo oficial 2 paneles estilo QuickPlaySelect ----
+    int is_off = net_is_official_relay();
     rbu_draw_screen_bg();
-    if (g_ol_srv_rtt_ms >= 0) mini_snprintf(b, sizeof(b), "SERVIDOR: %s  ·  %d ms", g_ol_server_str, g_ol_srv_rtt_ms);
-    else mini_snprintf(b, sizeof(b), "SERVIDOR: %s", g_ol_server_str);
+    if (is_off) {
+        if (g_ol_srv_rtt_ms >= 0) mini_snprintf(b, sizeof(b), "SERVIDOR OFICIAL DELUXE UNPLUGGED  ·  %d ms", g_ol_srv_rtt_ms);
+        else mini_snprintf(b, sizeof(b), "SERVIDOR OFICIAL DELUXE UNPLUGGED");
+    } else {
+        if (g_ol_srv_rtt_ms >= 0) mini_snprintf(b, sizeof(b), "SERVIDOR PRIVADO: %s  ·  %d ms", g_ol_server_str, g_ol_srv_rtt_ms);
+        else mini_snprintf(b, sizeof(b), "SERVIDOR PRIVADO: %s", g_ol_server_str);
+    }
     rbu_draw_header("MULTIJUGADOR ONLINE", b);
 
-    // Panel izquierdo: estado de conexión + bandera propia + ayuda contextual
+    // Panel izquierdo: estado de conexión + tipo de servidor + bandera propia + ayuda contextual
     rbu_draw_ornate_panel(24, 61, 146, 180, 0);
     if (g_net_state != NET_READY) mini_snprintf(cnt_s, sizeof(cnt_s), "CONECTANDO");
     else mini_snprintf(cnt_s, sizeof(cnt_s), "%d SALA%s", g_ol_room_n, g_ol_room_n == 1 ? "" : "S");
@@ -1218,21 +1239,26 @@ static void online_tick(u32 pressed) {
         const char *ns = net_status();
         const char *st = ns ? ns : (g_ol_err == OL_ERR_NO_SERVER ? "Configura la IP con □" : "En línea · listo");
         u32 sc = ns ? C_GOLD : (g_ol_err == OL_ERR_NO_SERVER ? C_WARN : C_OK);
-        rbu_ftext_sh(RF_LIST, 32, 112, 0xFF959595u, "Estado:", 7, 8);
+        rbu_ftext_sh(RF_LIST, 32, 108, 0xFF959595u, "Estado:", 7, 8);
         if (!ns && g_ol_err != OL_ERR_NO_SERVER && flag_valid(g_ol_my_cc)) {
-            draw_flag(32, 127, 15, 10, g_ol_my_cc);
+            draw_flag(32, 123, 15, 10, g_ol_my_cc);
             if (g_ol_srv_rtt_ms >= 0) mini_snprintf(b, sizeof(b), "%s · %d ms", g_ol_my_cc, g_ol_srv_rtt_ms);
             else mini_snprintf(b, sizeof(b), "%s · En línea", g_ol_my_cc);
-            rbu_ftext_sh(RF_LIST, 52, 124, g_ol_srv_rtt_ms >= 0 ? ol_ping_col(g_ol_srv_rtt_ms) : C_OK, b, 13, 16);
+            rbu_ftext_sh(RF_LIST, 52, 120, g_ol_srv_rtt_ms >= 0 ? ol_ping_col(g_ol_srv_rtt_ms) : C_OK, b, 13, 16);
         } else {
-            rbu_wrap_text(RF_LIST, 32, 124, 130, 12, sc, st, 13, 16, 2);
+            rbu_wrap_text(RF_LIST, 32, 120, 130, 12, sc, st, 13, 16, 2);
         }
+
+        // Indicador claro: Servidor Oficial vs Servidor Privado
+        ui_rect(32, 140, 130, 15, is_off ? 0xD016343Cu : 0xD0382A0Eu);
+        ui_rect(32, 140, 130, 1, is_off ? C_CYAN : C_GOLD);
+        rbu_ftextc(RF_LIST, 97, 139, is_off ? C_CYAN : C_GOLD, is_off ? "SERVIDOR OFICIAL" : "SERVIDOR PRIVADO", 12, 16);
 
         const char *tip = ol_cur == 0 ? "Crea una sala visible para todos y recibe un código de 4 dígitos."
                         : ol_cur == 1 ? "Crea una sala privada: solo puede entrar quien tenga el código."
                         : ol_cur == 2 ? "Escribe el código de 4 dígitos que te pasó tu amigo."
                         : "Pulsa × para unirte directo a esta sala pública.";
-        rbu_wrap_text(RF_LIST, 32, 158, 130, 12, 0xFFC8D0D6u, tip, 13, 16, 4);
+        rbu_wrap_text(RF_LIST, 32, 162, 130, 12, 0xFFC8D0D6u, tip, 13, 16, 4);
         rbu_ftext_sh(RF_LIST, 32, 220, C_DIM, "□ Cambiar servidor", 13, 16);
     }
 
@@ -1282,19 +1308,39 @@ static void online_tick(u32 pressed) {
         return;
     }
     if (ol_sub == 2) {
-        rbu_draw_popup_band(62, 152, "SERVIDOR ONLINE");
-        rbu_ftextc(RF_LIST, 240, 102, C_DIM, "IP pública del servidor (Oracle Cloud / propio)", 1, 1);
-        for (int i = 0; i < 4; i++) {
-            int bx = 104 + i * 70, by = 126, sel = (i == ol_ipos);
-            ui_rect(bx, by, 56, 36, sel ? 0xE81C444Cu : 0xD00B0F14u);
-            ui_rect(bx, by, 56, 2, sel ? C_GOLD : 0x80808890u);
-            ui_rect(bx, by + 34, 56, 2, sel ? C_GOLD : 0x80808890u);
-            char os[8]; mini_snprintf(os, sizeof(os), "%d", (int)ol_ip[i]);
-            rbu_ftextc(RF_LARGE, bx + 28, by + 7, sel ? C_GOLD : 0xFFFFFFFFu, os, 20, 31);
-            if (i < 3) rbu_ftextc(RF_LARGE, bx + 63, by + 12, C_DIM, ".", 20, 31);
+        rbu_draw_popup_band(52, 170, "SERVIDOR ONLINE");
+        // Selector de pestañas: SERVIDOR OFICIAL | SERVIDOR PRIVADO
+        for (int t = 0; t < 2; t++) {
+            int tx = (t == 0) ? 66 : 246, ty = 92, tw = 168, th = 22, act = (ol_srv_mode == t);
+            if (act) {
+                rbu_draw_highlight(tx, ty, tw, th);
+                ui_rect(tx, ty, tw, 2, t == 0 ? C_CYAN : C_GOLD);
+            } else {
+                ui_rect(tx, ty, tw, th, 0xC80B0F14u);
+                ui_rect(tx, ty, tw, 1, 0x60808890u);
+            }
+            rbu_ftextc(RF_LIST, tx + tw / 2, ty + 2, act ? 0xFFFFFFFFu : C_DIM,
+                       t == 0 ? "SERVIDOR OFICIAL" : "SERVIDOR PRIVADO", 1, 1);
         }
-        rbu_ftextc(RF_LIST, 240, 174, C_DIM, "◄ ► BLOQUE   ▲ ▼ ±1   " BTN_L " " BTN_R " ±10", 13, 16);
-        rbu_draw_helpbar("○ CANCELAR", "", "× GUARDAR IP");
+        if (ol_srv_mode == 0) {
+            rbu_ftextc(RF_LARGE, 240, 128, C_CYAN, "Servidor Oficial Deluxe Unplugged", 17, 31);
+            rbu_ftextc(RF_LIST, 240, 158, 0xFFEAECEEu, "Santiago, Chile  ·  Activo 24/7  ·  Gratuito", 1, 1);
+            rbu_ftextc(RF_LIST, 240, 178, C_DIM, "Recomendado · sin configurar IP ni puertos", 13, 16);
+            rbu_draw_helpbar("○ CANCELAR", "◄► / △ PRIVADO", "× USAR OFICIAL");
+        } else {
+            rbu_ftextc(RF_LIST, 240, 120, C_DIM, "IP del servidor privado (propio / comunidad)", 13, 16);
+            for (int i = 0; i < 4; i++) {
+                int bx = 104 + i * 70, by = 138, sel = (i == ol_ipos);
+                ui_rect(bx, by, 56, 36, sel ? 0xE81C444Cu : 0xD00B0F14u);
+                ui_rect(bx, by, 56, 2, sel ? C_GOLD : 0x80808890u);
+                ui_rect(bx, by + 34, 56, 2, sel ? C_GOLD : 0x80808890u);
+                char os[8]; mini_snprintf(os, sizeof(os), "%d", (int)ol_ip[i]);
+                rbu_ftextc(RF_LARGE, bx + 28, by + 7, sel ? C_GOLD : 0xFFFFFFFFu, os, 20, 31);
+                if (i < 3) rbu_ftextc(RF_LARGE, bx + 63, by + 12, C_DIM, ".", 20, 31);
+            }
+            rbu_ftextc(RF_LIST, 240, 182, C_DIM, "◄ ► BLOQUE   ▲ ▼ ±1   " BTN_L " " BTN_R " ±10", 13, 16);
+            rbu_draw_helpbar("○ CANCELAR", "△ VOLVER A OFICIAL", "× GUARDAR IP");
+        }
         return;
     }
 
@@ -1317,7 +1363,8 @@ static void draw_link(void) {
                            : g_ol_err == OL_ERR_NO_SERVER ? "No hay IP de servidor configurada"
                            : "El servidor online no responde";
             rbu_ftextc(RF_MED, 240, 124, C_WARN, em, 7, 8);
-            mini_snprintf(buf, sizeof(buf), "Servidor: %s", g_ol_server_str);
+            if (net_is_official_relay()) mini_snprintf(buf, sizeof(buf), "Servidor Oficial Deluxe Unplugged");
+            else mini_snprintf(buf, sizeof(buf), "Servidor Privado: %s", g_ol_server_str);
             rbu_ftextc(RF_LIST, 240, 154, C_DIM, buf, 1, 1);
             rbu_draw_helpbar("○ VOLVER", "", "");
             return;
@@ -1356,7 +1403,8 @@ static void draw_link(void) {
             mini_snprintf(buf, sizeof(buf), "Entrando en la sala %04d%s", (int)g_ol_code, dots[(link_dots / 18) & 3]);
         }
         rbu_ftextc(RF_MED, 240, 130, C_CYAN, buf, 7, 8);
-        mini_snprintf(buf, sizeof(buf), "Servidor: %s", g_ol_server_str);
+        if (net_is_official_relay()) mini_snprintf(buf, sizeof(buf), "Servidor Oficial Deluxe Unplugged");
+        else mini_snprintf(buf, sizeof(buf), "Servidor Privado: %s", g_ol_server_str);
         rbu_ftextc(RF_LIST, 240, 158, C_DIM, buf, 1, 1);
         rbu_draw_helpbar("○ CANCELAR", "", "");
         return;
