@@ -22,9 +22,9 @@ Suite completa para **Rock Band Unplugged** (`ULUS10418`, ISO USA con CRC32 `FC1
 |---|---|
 | ![Logo UNPLUGGED DELUXE en pantalla de inicio](docs/img/titulo.jpg) | ![Menú principal con logo neón y fila MULTIJUGADOR](docs/img/menu.jpg) |
 
-| Canciones Custom 0-DLC con Ícono ⚡ | Multijugador LAN / Wi-Fi (Interfaz Nativa) |
+| Canciones Custom 0-DLC con Ícono ⚡ | Multijugador Online Oficial (Salas 4 dígitos) |
 |---|---|
-| ![Lista de canciones custom con ícono neón-cian](docs/img/customs.jpg) | ![Sala multijugador LAN/Wi-Fi estilo nativo](docs/img/multijugador.jpg) |
+| ![Lista de canciones custom con ícono neón-cian](docs/img/customs.jpg) | ![Lobby Multijugador Online con salas abiertas y código de 4 dígitos](docs/img/online.jpg) |
 
 | Reparto de la Banda (COOP / VERSUS) | Editor de Efectos del Caos |
 |---|---|
@@ -36,9 +36,13 @@ Suite completa para **Rock Band Unplugged** (`ULUS10418`, ISO USA con CRC32 `FC1
 
 ### Novedades y Mejoras (`v2.8.0`)
 
-- **Interfaz Multijugador Oficial en Vivo (Gráficos y Tipografías Reales de Rock Band Unplugged desde RAM) (`v2.8.0`):**
-  - Nuevo motor de tema en tiempo real ([rbu_theme.inc](rbmulti/src/rbu_theme.inc)) que lee **directamente desde la RAM del juego** las texturas oficiales (tentáculos azul-petróleo, damasco de `QuickPlaySelect`, esquinas florales, cenefas de encaje, caja de contador con filigranas, barra de desplazamiento metálica, cintas barrocas y diálogos `ConfirmationPopup`) y las **fuentes tipográficas oficiales** (título gótico Rock Band, lista condensada, barra de ayuda e iconos oficiales de botones PlayStation `○ × △ □ ◀ ▶ L R`), **sin redistribuir activos del juego ni consumir RAM estática adicional en PSP real**.
-  - Corrige además el solapamiento del título nativo `MULTIJUGADOR` en la versión USA `ULUS10418`.
+- **Multijugador Online por Internet (Salas con Código de 4 Dígitos + Lista de Salas Abiertas + Servidor Oficial) (`v2.8.0`):**
+  - Juega **PSP real ↔ PPSSPP**, **PSP ↔ PSP** o **PPSSPP ↔ PPSSPP** por Internet **sin VPN, sin ZeroTier y sin abrir puertos en tu casa** gracias al servidor oficial de salas y relay UDP incluido por defecto (`155.181.159.83:19733`, alojado en Oracle Cloud Santiago).
+  - Crea una **sala pública** (aparece en vivo en `SALAS ABIERTAS`) o una **sala privada** con código de 4 dígitos, o únete con un clic. Incluye UDP *hole punching* P2P automático + fallback transparente a relay (incluyendo envío de canciones custom) y botón **`□ SERVIDOR`** in-game + código del servidor ([server/](server/)) por si quieres alojar tu propio servidor privado.
+- **Interfaz Multijugador Oficial en Vivo, Pausa Nativa y Transición del Tigre/León (`v2.8.0`):**
+  - Nuevo motor de tema en tiempo real ([rbu_theme.inc](rbmulti/src/rbu_theme.inc)) que lee **directamente desde la RAM del juego** las texturas oficiales (tigre/león del menú principal con ojos dorados latiendo, tentáculos azul-petróleo, damasco de `QuickPlaySelect`, esquinas florales, cenefas de encaje, caja de contador con filigranas, barra de desplazamiento metálica, cintas barrocas y diálogos `ConfirmationPopup`/`Loading`) y las **fuentes tipográficas oficiales** (título gótico Rock Band, lista condensada, barra de ayuda e iconos oficiales de botones PlayStation `○ × △ □ ◀ ▶ L R`), **sin redistribuir activos del juego ni consumir RAM estática adicional en PSP real**.
+  - **Pausa nativa integrada (`EN PAUSA`):** en vez de un popup externo, modifica en vivo las filas del propio `PauseMenu` oficial del juego dejando únicamente `REANUDAR`, `CONTROLES` y `ABANDONAR` (con `○` para volver al juego).
+  - **Transición oficial con el Tigre/León:** cubre limpiamente el paso hacia selección de canciones y carga de partida (incluso en perfiles nuevos descartando automáticamente *"¿Aprender a jugar?"*), y corrige el solapamiento del título nativo `MULTIJUGADOR` en USA `ULUS10418`.
 
 - **Logo Animado en Neón-Cian `UNPLUGGED ⚡ DELUXE` en Pantalla de Inicio y Menú Principal (`v2.8.0`):**
   - Borra en memoria el texto rojo original *"UNPLUGGED"* (oscureciendo los rojos de la paleta CLUT en RAM, sin modificar la ISO ni redistribuir archivos del juego) y renderiza por GPU PSP un letrero de neón-cian con rayo eléctrico **UNPLUGGED ⚡ DELUXE** usando atlas SDF propios (`tools/gen_neon_deluxe.py`).

@@ -15,7 +15,7 @@
 #include <netinet/in.h>
 
 #define MP_PORT 19733          // partida; la descarga de canciones va en NET_XPORT (19734)
-#define DEFAULT_RELAY_IP   "127.0.0.1"
+#define DEFAULT_RELAY_IP   "155.181.159.83"   // Servidor oficial UnpluggedDeluxe (Oracle Cloud Santiago)
 #define DEFAULT_RELAY_PORT 19733
 
 #define RBMO_MAGIC 0x4F4D4252u // "RBMO" little-endian

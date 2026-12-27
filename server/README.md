@@ -2,6 +2,8 @@
 
 Servidor ultraligero en Python 3 puro (cero dependencias externas, `< 15 MB` de RAM) para crear salas de 4 dígitos, listar salas abiertas y jugar **Rock Band Unplugged Multijugador** por Internet desde **PSP real** y **PPSSPP** sin VPN ni abrir puertos en tu casa.
 
+> **Servidor Oficial de UnpluggedDeluxe:** viene preconfigurado por defecto en el plugin (`155.181.159.83:19733`, alojado en Oracle Cloud Santiago). Cualquier jugador puede cambiar a su propio servidor directamente desde el juego con **`□ SERVIDOR`** o editando `relay_ip` en `rbmulti.ini`.
+
 ## 1. Crear VM gratis en Oracle Cloud Always Free
 
 1. Crea una cuenta en [Oracle Cloud Free Tier](https://www.oracle.com/cloud/free/) (elige región cercana, p. ej. **Santiago**, **São Paulo** o **Ashburn/Phoenix**).
