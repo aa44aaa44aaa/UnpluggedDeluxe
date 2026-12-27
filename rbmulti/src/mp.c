@@ -768,6 +768,20 @@ static int rbu_wrap_text(int fid, int x, int y, int w, int lh, u32 c, const char
     return nl;
 }
 
+#include "flags.inc"
+
+static int ol_one_way_ms(void) {
+    if (!g_ol_mode || g_ol_peer_rtt_ms <= 0) return 0;
+    int ow = g_ol_peer_rtt_ms / 2;
+    return ow > 350 ? 350 : ow;
+}
+static u32 ol_ping_col(int ms) {
+    if (ms < 0) return C_DIM;
+    if (ms <= 70) return C_OK;
+    if (ms <= 150) return C_GOLD;
+    return 0xFF4898FFu;   // naranja cálido (>150 ms)
+}
+
 // ======== estilo nativo RBU: filigranas, damasco, barras horizontales oliva-oro ========
 enum { T_GOLD, T_CHROME, T_RED, T_WHITE, T_GREEN, T_BLUE };       // estilos de la fuente de títulos (paletas de title.h)
 static int tt(int x, int y, int st, u32 c, const char *s, int num, int den) { return ui_title(x, y, st, c, s, num, den); }
@@ -1191,10 +1205,11 @@ static void online_tick(u32 pressed) {
 
     // ---- Dibujo oficial 2 paneles estilo QuickPlaySelect ----
     rbu_draw_screen_bg();
-    mini_snprintf(b, sizeof(b), "SERVIDOR: %s", g_ol_server_str);
+    if (g_ol_srv_rtt_ms >= 0) mini_snprintf(b, sizeof(b), "SERVIDOR: %s  ·  %d ms", g_ol_server_str, g_ol_srv_rtt_ms);
+    else mini_snprintf(b, sizeof(b), "SERVIDOR: %s", g_ol_server_str);
     rbu_draw_header("MULTIJUGADOR ONLINE", b);
 
-    // Panel izquierdo: estado de conexión + ayuda contextual
+    // Panel izquierdo: estado de conexión + bandera propia + ayuda contextual
     rbu_draw_ornate_panel(24, 61, 146, 180, 0);
     if (g_net_state != NET_READY) mini_snprintf(cnt_s, sizeof(cnt_s), "CONECTANDO");
     else mini_snprintf(cnt_s, sizeof(cnt_s), "%d SALA%s", g_ol_room_n, g_ol_room_n == 1 ? "" : "S");
@@ -1204,7 +1219,14 @@ static void online_tick(u32 pressed) {
         const char *st = ns ? ns : (g_ol_err == OL_ERR_NO_SERVER ? "Configura la IP con □" : "En línea · listo");
         u32 sc = ns ? C_GOLD : (g_ol_err == OL_ERR_NO_SERVER ? C_WARN : C_OK);
         rbu_ftext_sh(RF_LIST, 32, 112, 0xFF959595u, "Estado:", 7, 8);
-        rbu_wrap_text(RF_LIST, 32, 124, 130, 12, sc, st, 13, 16, 2);
+        if (!ns && g_ol_err != OL_ERR_NO_SERVER && flag_valid(g_ol_my_cc)) {
+            draw_flag(32, 127, 15, 10, g_ol_my_cc);
+            if (g_ol_srv_rtt_ms >= 0) mini_snprintf(b, sizeof(b), "%s · %d ms", g_ol_my_cc, g_ol_srv_rtt_ms);
+            else mini_snprintf(b, sizeof(b), "%s · En línea", g_ol_my_cc);
+            rbu_ftext_sh(RF_LIST, 52, 124, g_ol_srv_rtt_ms >= 0 ? ol_ping_col(g_ol_srv_rtt_ms) : C_OK, b, 13, 16);
+        } else {
+            rbu_wrap_text(RF_LIST, 32, 124, 130, 12, sc, st, 13, 16, 2);
+        }
 
         const char *tip = ol_cur == 0 ? "Crea una sala visible para todos y recibe un código de 4 dígitos."
                         : ol_cur == 1 ? "Crea una sala privada: solo puede entrar quien tenga el código."
@@ -1234,8 +1256,9 @@ static void online_tick(u32 pressed) {
         for (int i = 0; i < maxv; i++) {
             int r = 3 + i, y = 155 + i * 16, sel = (ol_cur == r && ol_sub == 0);
             if (sel) rbu_draw_highlight(182, y, 260, 16);
+            int tx = draw_flag(188, y + 3, 15, 10, g_ol_rooms[i].cc) ? 208 : 190;
             mini_snprintf(b, sizeof(b), "#%04d  %s", (int)g_ol_rooms[i].code, g_ol_rooms[i].name[0] ? g_ol_rooms[i].name : "ROCKER");
-            rbu_ftext_sh(RF_LIST, 190, y - 1, sel ? C_GOLD : 0xFFE0E4E8u, b, 1, 1);
+            rbu_ftext_sh(RF_LIST, tx, y - 1, sel ? C_GOLD : 0xFFE0E4E8u, b, 1, 1);
             mini_snprintf(b, sizeof(b), "%ds", (int)g_ol_rooms[i].age_s);
             rbu_ftext_sh(RF_LIST, 434 - rbu_fw(RF_LIST, b, 13, 16), y - 1, C_DIM, b, 13, 16);
         }
@@ -1301,12 +1324,26 @@ static void draw_link(void) {
         }
         if (role == ROLE_HOST && g_ol_state == OL_WAITING && g_ol_code) {
             mini_snprintf(buf, sizeof(buf), "CÓDIGO: %04d", (int)g_ol_code);
-            if (g_rf[RF_TITLE].tab) rbu_ftextc(RF_TITLE, 240, 112, C_GOLD, buf, 28, 39);
-            else rbu_ftextc(RF_LARGE, 240, 114, C_GOLD, buf, 24, 31);
+            if (g_rf[RF_TITLE].tab) rbu_ftextc(RF_TITLE, 240, 108, C_GOLD, buf, 28, 39);
+            else rbu_ftextc(RF_LARGE, 240, 110, C_GOLD, buf, 24, 31);
             static const char *dots[4] = {"", ".", "..", "..."};
             mini_snprintf(buf, sizeof(buf), "Esperando a tu compañero%s", dots[(link_dots / 20) & 3]);
-            rbu_ftextc(RF_MED, 240, 152, 0xFFEAECEEu, buf, 7, 8);
-            rbu_ftextc(RF_LIST, 240, 176, C_DIM, ol_pub_created ? "Sala pública · visible en la lista" : "Sala privada · comparte el código", 1, 1);
+            rbu_ftextc(RF_MED, 240, 148, 0xFFEAECEEu, buf, 7, 8);
+            rbu_ftextc(RF_LIST, 240, 170, C_DIM, ol_pub_created ? "Sala pública · visible en la lista" : "Sala privada · comparte el código", 1, 1);
+            if (flag_valid(g_ol_my_cc) || g_ol_srv_rtt_ms >= 0) {
+                if (flag_valid(g_ol_my_cc) && g_ol_srv_rtt_ms >= 0)
+                    mini_snprintf(buf, sizeof(buf), "%s  ·  %d ms", g_ol_my_cc, g_ol_srv_rtt_ms);
+                else if (flag_valid(g_ol_my_cc))
+                    mini_snprintf(buf, sizeof(buf), "Región: %s", g_ol_my_cc);
+                else
+                    mini_snprintf(buf, sizeof(buf), "Ping servidor: %d ms", g_ol_srv_rtt_ms);
+                int tw = rbu_fw(RF_LIST, buf, 13, 16);
+                int has_f = flag_valid(g_ol_my_cc);
+                int total_w = tw + (has_f ? 21 : 0);
+                int sx = 240 - total_w / 2;
+                if (has_f) { draw_flag(sx, 193, 15, 10, g_ol_my_cc); sx += 21; }
+                rbu_ftext_sh(RF_LIST, sx, 190, g_ol_srv_rtt_ms >= 0 ? ol_ping_col(g_ol_srv_rtt_ms) : C_DIM, buf, 13, 16);
+            }
             rbu_draw_helpbar("○ CANCELAR", "", "");
             return;
         }
@@ -1553,13 +1590,23 @@ static void draw_setup(void) {
     rbu_draw_ornate_panel(24, 61, 118, 180, 0);
     rbu_draw_swirl_box(30, 79, 106, 22, versus ? "VERSUS" : "COOP");
     if (host) {
-        rbu_ftextc(RF_LIST, 83, 115, 0xFFAEB4B8u, BTN_L " " BTN_R " MODO", 7, 8);
+        rbu_ftextc(RF_LIST, 83, g_ol_mode ? 104 : 115, 0xFFAEB4B8u, BTN_L " " BTN_R " MODO", 7, 8);
+    }
+    if (g_ol_mode) {
+        int fx = 32, fy = host ? 119 : 108;
+        if (draw_flag(fx, fy, 14, 9, g_ol_my_cc)) fx += 18;
+        if (draw_flag(fx, fy, 14, 9, g_ol_peer_cc)) fx += 18;
+        char pbuf[24];
+        if (g_ol_peer_rtt_ms >= 0) mini_snprintf(pbuf, sizeof(pbuf), "%s%d ms", g_ol_p2p ? "P2P " : "", g_ol_peer_rtt_ms);
+        else mini_snprintf(pbuf, sizeof(pbuf), "ONLINE");
+        rbu_ftext_sh(RF_LIST, fx, fy - 3, g_ol_peer_rtt_ms >= 0 ? ol_ping_col(g_ol_peer_rtt_ms) : C_CYAN, pbuf, 12, 16);
     }
     {
         const char *ti = song_text_by_hash(song_hash, 0), *ar = song_text_by_hash(song_hash, 1);
-        rbu_ftext_sh(RF_LIST, 32, 130, 0xFF959595u, "Canción:", 7, 8);
-        int nl = rbu_wrap_text(RF_LIST, 32, 141, 102, 11, 0xFFE2E6E8u, ti ? ti : song_name, 7, 8, 2);
-        int ay = 143 + nl * 11;
+        int sy = g_ol_mode ? 132 : 130;
+        rbu_ftext_sh(RF_LIST, 32, sy, 0xFF959595u, "Canción:", 7, 8);
+        int nl = rbu_wrap_text(RF_LIST, 32, sy + 11, 102, 11, 0xFFE2E6E8u, ti ? ti : song_name, 7, 8, 2);
+        int ay = sy + 13 + nl * 11;
         if (ti && ar && ar[0]) {
             rbu_ftext_sh(RF_LIST, 32, ay, 0xFF959595u, "Artista:", 7, 8);
             rbu_wrap_text(RF_LIST, 32, ay + 11, 102, 11, 0xFFD0D4D8u, ar, 7, 8, 2);
@@ -1847,8 +1894,18 @@ static void draw_pause(void) {
             const char *wmsg = role == ROLE_HOST ? "P2 está cambiando los controles..." : "P1 está cambiando los controles...";
             rbu_ftextc(RF_LIST, 240, 196, C_GOLD, wmsg, 1, 1);
         } else {
-            const char *tag = versus ? "MULTIJUGADOR  ·  VERSUS" : "MULTIJUGADOR  ·  COOP";
+            char tag[64];
+            if (g_ol_mode && g_ol_peer_rtt_ms >= 0)
+                mini_snprintf(tag, sizeof(tag), "MULTIJUGADOR  ·  %s  ·  %d ms%s", versus ? "VERSUS" : "COOP",
+                              g_ol_peer_rtt_ms, g_ol_p2p ? " (P2P)" : "");
+            else
+                mini_snprintf(tag, sizeof(tag), "MULTIJUGADOR  ·  %s", versus ? "VERSUS" : "COOP");
             rbu_ftextc(RF_LIST, 240, 198, 0xB89EB2BCu, tag, 13, 16);
+            if (g_ol_mode) {
+                int tw = rbu_fw(RF_LIST, tag, 13, 16);
+                if (flag_valid(g_ol_my_cc))   draw_flag(240 - tw / 2 - 22, 200, 15, 10, g_ol_my_cc);
+                if (flag_valid(g_ol_peer_cc)) draw_flag(240 + tw / 2 + 7,  200, 15, 10, g_ol_peer_cc);
+            }
         }
         return;
     }
@@ -3829,7 +3886,9 @@ static void draw_summary_vs(void) {
         u32 pc = p ? C_MATE : C_YOU;
         u32 edge = mvp ? mixc(C_GOLD, 0xFFFFFFFFu, wave8(60, 0)) : pc;
         draw_summary_card(x, y, w, h, edge);
-        rbu_ftext_sh(RF_LARGE, x + 10, y + 3, pc, p ? pn : "TÚ", 20, 31);
+        int nx = x + 10;
+        if (g_ol_mode && draw_flag(x + 10, y + 8, 15, 10, p ? g_ol_peer_cc : g_ol_my_cc)) nx = x + 30;
+        rbu_ftext_sh(RF_LARGE, nx, y + 3, pc, p ? pn : "TÚ", 20, 31);
         int nw = rbu_fw(RF_LARGE, p ? pn : "TÚ", 20, 31);
         u32 hits = p ? peer.st_hits : st_hits, notes = p ? peer.st_notes : st_notes;
         mini_snprintf(b, sizeof(b), "%d%% acierto", acc_pct(hits, notes));
@@ -3841,7 +3900,7 @@ static void draw_summary_vs(void) {
         rbu_ftext_sh(RF_LARGE, x + w - 10 - sw, y + 12, mvp ? C_GOLD : 0xFFEAECEEu, b, 22, 31);
         if (mvp) {
             int cs = (f / 10) & 1 ? 20 : 18;
-            ui_icon(x + 16 + nw, y + 4 - (cs - 18) / 2, cs, ICON_CROWN, C_GOLD);
+            ui_icon(nx + 6 + nw, y + 4 - (cs - 18) / 2, cs, ICON_CROWN, C_GOLD);
         }
     }
     if (f >= 16) for (int p = 0; p < 2; p++) {
@@ -3980,13 +4039,17 @@ static void draw_summary_coop(void) {
         ui_grad(x + cut, y, w - cut, h, 0xFFFFB050u, 0xFF804010u);
         ui_rect(x + cut - 1, y - 2, 3, h + 4, 0xFFFFFFFFu);
         char t[16];
+        int lx = x + 8;
+        if (g_ol_mode && cut > 76 && draw_flag(x + 6, y + 6, 15, 10, g_ol_my_cc)) lx = x + 26;
         fmt_pts(t, sizeof(t), me); mini_snprintf(b, sizeof(b), "TÚ %d%%", pm);
-        if (cut > 56) rbu_ftext_sh(RF_LIST, x + 8, y + 3, 0xFFFFFFFFu, b, 13, 16);
-        if (cut > 140) rbu_ftext_sh(RF_LIST, x + 14 + rbu_fw(RF_LIST, b, 13, 16), y + 3, 0xD0FFFFFFu, t, 13, 16);
+        if (cut > 56) rbu_ftext_sh(RF_LIST, lx, y + 3, 0xFFFFFFFFu, b, 13, 16);
+        if (cut > 158) rbu_ftext_sh(RF_LIST, lx + 6 + rbu_fw(RF_LIST, b, 13, 16), y + 3, 0xD0FFFFFFu, t, 13, 16);
+        int rx = x + w - 8;
+        if (g_ol_mode && w - cut > 76 && draw_flag(x + w - 21, y + 6, 15, 10, g_ol_peer_cc)) rx = x + w - 26;
         fmt_pts(t, sizeof(t), pe); mini_snprintf(b, sizeof(b), "%d%% %s", 100 - pm, pn);
         int bw = rbu_fw(RF_LIST, b, 13, 16);
-        if (w - cut > 56) rbu_ftext_sh(RF_LIST, x + w - 8 - bw, y + 3, 0xFFFFFFFFu, b, 13, 16);
-        if (w - cut > 140) rbu_ftext_sh(RF_LIST, x + w - 14 - bw - rbu_fw(RF_LIST, t, 13, 16), y + 3, 0xD0FFFFFFu, t, 13, 16);
+        if (w - cut > 56) rbu_ftext_sh(RF_LIST, rx - bw, y + 3, 0xFFFFFFFFu, b, 13, 16);
+        if (w - cut > 158) rbu_ftext_sh(RF_LIST, rx - 6 - bw - rbu_fw(RF_LIST, t, 13, 16), y + 3, 0xD0FFFFFFu, t, 13, 16);
     }
     // ---- la canción, entre los dos ----
     draw_summary_card(12, 139, 456, 40, 0x80909CA6u);
@@ -4235,7 +4298,7 @@ static void keep_tick(u32 pressed) {
 
 // ---- lógica por fotograma ----
 // CONTROLES en la pausa. Devuelve 1 mientras esté abierta la pantalla del juego (nuestro panel no se dibuja).
-static void do_cmd(int c);
+static void do_cmd(int c, int is_sender);
 static int pause_controls_tick(void) {
     if (pc_home && !macro_busy()) pc_home = 0;
     if (!pc_st) return 0;
@@ -4255,7 +4318,7 @@ static int pause_controls_tick(void) {
         int ab = pc_st == 3;
         pc_st = 0;
         logf("mp: pausa, fin de controles%s", ab ? " (abandona el companero)" : "");
-        if (ab) { do_cmd(CMD_ABANDON); return 1; }
+        if (ab) { do_cmd(CMD_ABANDON, 0); return 1; }
         // el cursor del juego está en CONTROLES: se sube ya a REANUDAR (si no, esta consola reanudaría 0,6 s tarde) y
         // hasta que llegue nadie puede reanudar
         pc_home = 1; macro_run(mac_top);
@@ -4266,10 +4329,11 @@ static int pause_controls_tick(void) {
     return 1;
 }
 
-static void do_cmd(int c) {
+static void do_cmd(int c, int is_sender) {
     if (c == CMD_RESUME && (phase == PH_PAUSE || phase == PH_HOLD)) {
         int extra = 0;
         if (peer_valid && peer.phase != PH_END && hold_ms > peer.song_ms) extra = (hold_ms - peer.song_ms) * 60 / 1000;   // voy adelantado: espero más
+        if (is_sender && g_ol_mode) extra += (ol_one_way_ms() * 60 + 500) / 1000;   // compensar el vuelo de ida del CMD_RESUME
         if (extra > 600) extra = 600;
         resume_frames = (phase == PH_HOLD ? 120 : 30) + extra;
     } else if (c == CMD_ABANDON && (phase == PH_PAUSE || phase == PH_HOLD)) {
@@ -4528,7 +4592,7 @@ void mp_frame(void) {
         int len, guard = 0;
         while ((len = net_recv(&rx, sizeof(rx))) > 0 && guard++ < 16) handle_packet(&rx, len);
         if ((frame & 1) || out_head != last_tx_head) { last_tx_head = out_head; send_packet(); }
-        if (peer_valid && now_ms() - last_rx > 8000) {
+        if (peer_valid && now_ms() - last_rx > (g_ol_mode ? 12000u : 8000u)) {
             set_toast("Se ha perdido la conexión con tu compañero");
             leave("sin conexion");
         }
@@ -4784,17 +4848,17 @@ void mp_frame(void) {
         g_block_input = 1;
         if (role == ROLE_HOST && resume_frames < 0 && peer_valid && peer.nosong && peer.start_rev == start_rev) {
             set_toast("Tu compañero no tiene esta canción");
-            do_cmd(CMD_ABANDON);
+            do_cmd(CMD_ABANDON, 1);
             break;
         }
         if (role == ROLE_HOST && resume_frames < 0 && peer_valid && peer.loaded && peer.start_rev == start_rev && peer.phase == PH_HOLD) {
             cmd = CMD_RESUME; cmd_rev++; cmd_seen = peer.cmd_rev;
-            do_cmd(CMD_RESUME);
+            do_cmd(CMD_RESUME, 1);
         }
-        if (role == ROLE_CLIENT && peer_valid && peer.cmd_rev != cmd_seen) { cmd_seen = peer.cmd_rev; do_cmd(peer.cmd); }
+        if (role == ROLE_CLIENT && peer_valid && peer.cmd_rev != cmd_seen) { cmd_seen = peer.cmd_rev; do_cmd(peer.cmd, 0); }
         if (role == ROLE_CLIENT && resume_frames < 0 && peer_valid && peer.nosong && peer.start_rev == start_rev) {
             set_toast("El anfitrión no tiene esta canción");
-            do_cmd(CMD_ABANDON);
+            do_cmd(CMD_ABANDON, 0);
             break;
         }
         tick_resume();
@@ -4902,11 +4966,17 @@ void mp_frame(void) {
             }
             if (peer_frozen) drift_avg = 0;
             else if (peer.phase == PH_PLAY && peer.start_rev == start_rev) {
-                int d = (s32)GAME_TIME_MS(g) - (peer.song_ms + (int)(now_ms() - last_rx));
+                int one_way = ol_one_way_ms();
+                int d = (s32)GAME_TIME_MS(g) - (peer.song_ms + one_way + (int)(now_ms() - last_rx));
                 drift_avg += (d - drift_avg) / 8;
                 g_dbg.offset_ms = drift_avg;
+                int stall_th = 60;
+                if (g_ol_mode) {
+                    stall_th = 85 + g_ol_peer_jit_ms + one_way / 5;
+                    if (stall_th > 180) stall_th = 180;
+                }
                 if (drift_cool > 0) drift_cool--;
-                else if (drift_avg > 60) {
+                else if (drift_avg > stall_th) {
                     g_audio_stall_ms = drift_avg > 800 ? 800 : drift_avg;
                     drift_cool = 60 + g_audio_stall_ms * 60 / 1000; drift_avg = 0; n_stalls++;
                 }
@@ -4987,11 +5057,11 @@ void mp_frame(void) {
             if (pressed & PSP_CTRL_UP) cursor = (cursor + 2) % 3;
             if (pressed & PSP_CTRL_DOWN) cursor = (cursor + 1) % 3;
             if ((pressed & PSP_CTRL_CIRCLE) && !(wait || pc_home)) {
-                cmd = CMD_RESUME; cmd_rev++; do_cmd(cmd);
+                cmd = CMD_RESUME; cmd_rev++; do_cmd(cmd, 1);
             } else if ((pressed & PSP_CTRL_CROSS) && cursor == 1) {
                 if (top_is("PauseMenu") && !macro_busy()) { pc_st = 1; macro_run(mac_controls); break; }
-            } else if ((pressed & PSP_CTRL_CROSS) && !(cursor == 0 && (wait || pc_home))) { cmd = cursor ? CMD_ABANDON : CMD_RESUME; cmd_rev++; do_cmd(cmd); }
-            else if (peer_valid && peer.cmd_rev != cmd_seen) { cmd_seen = peer.cmd_rev; do_cmd(peer.cmd); }
+            } else if ((pressed & PSP_CTRL_CROSS) && !(cursor == 0 && (wait || pc_home))) { cmd = cursor ? CMD_ABANDON : CMD_RESUME; cmd_rev++; do_cmd(cmd, 1); }
+            else if (peer_valid && peer.cmd_rev != cmd_seen) { cmd_seen = peer.cmd_rev; do_cmd(peer.cmd, 0); }
         }
         if (phase == PH_PAUSE) { pm_native_tick(); tick_resume(); draw_pause(); }
         break;

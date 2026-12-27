@@ -159,6 +159,7 @@ typedef struct {
     u16 code;
     u16 age_s;
     char name[13];
+    char cc[3];
 } OnlineRoom;
 enum {
     OL_IDLE = 0, OL_CREATING, OL_WAITING, OL_LISTING, OL_JOINING, OL_PAIRED, OL_ERROR
@@ -175,6 +176,11 @@ extern volatile int g_ol_room_n;        // salas públicas abiertas (0..8)
 extern OnlineRoom   g_ol_rooms[RBMO_MAX_ROOMS];
 extern char         g_ol_server_str[32];
 extern char         g_ol_player_name[13];
+extern char         g_ol_my_cc[3];      // código país ISO-2 propio (auto GeoIP del servidor o rbmulti.ini)
+extern char         g_ol_peer_cc[3];    // código país ISO-2 del compañero
+extern volatile int g_ol_srv_rtt_ms;    // ping al servidor online (-1 si aún sin medir)
+extern volatile int g_ol_peer_rtt_ms;   // ping extremo a extremo con el compañero (-1 si aún sin medir)
+extern volatile int g_ol_peer_jit_ms;   // variación (jitter) del ping con el compañero (ms)
 void net_set_lan(void);
 void net_online_browse(void);
 void net_online_create(int is_public);

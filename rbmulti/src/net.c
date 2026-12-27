@@ -22,7 +22,8 @@
 enum {
     OP_CREATE = 1, OP_CREATED = 2, OP_LIST = 3, OP_LIST_R = 4,
     OP_JOIN = 5, OP_PAIRED = 6, OP_KEEP = 7, OP_LEAVE = 8,
-    OP_XPAIR = 9, OP_ERROR = 10, OP_PUNCH = 11
+    OP_XPAIR = 9, OP_ERROR = 10, OP_PUNCH = 11,
+    OP_PING = 12, OP_PONG = 13, OP_SRV_PING = 14
 };
 
 volatile int g_net_state = NET_OFF;
@@ -50,16 +51,34 @@ volatile int g_ol_room_n;
 OnlineRoom   g_ol_rooms[RBMO_MAX_ROOMS];
 char         g_ol_server_str[32];
 char         g_ol_player_name[13] = "ROCKER";
+char         g_ol_my_cc[3] = "--";
+char         g_ol_peer_cc[3] = "--";
+volatile int g_ol_srv_rtt_ms = -1;
+volatile int g_ol_peer_rtt_ms = -1;
+volatile int g_ol_peer_jit_ms = 0;
 
+static char cfg_my_cc[3];      // override opcional en rbmulti.ini (country = CL)
 static int ol_want_public = 1;
 static u16 ol_join_code;
 static u8  ol_role;            // 1 = host, 2 = guest
 static u32 ol_p2p_ip;          // en orden de red
 static u16 ol_p2p_port;        // en orden de red (big-endian)
 static u32 ol_last_tx_us;
+static u32 ol_last_ping_us;
 static u32 ol_state_t0_us;
 static int ol_punch_left;
 static int ol_need_reopen;
+
+static int cc_valid(const u8 *p) {
+    return p[0] >= 'A' && p[0] <= 'Z' && p[1] >= 'A' && p[1] <= 'Z';
+}
+static void cc_copy(char dst[3], const u8 *src) {
+    if (cc_valid(src)) { dst[0] = (char)src[0]; dst[1] = (char)src[1]; dst[2] = 0; }
+}
+static void cc_set_mine(const u8 *src) {
+    if (cfg_my_cc[0]) { g_ol_my_cc[0] = cfg_my_cc[0]; g_ol_my_cc[1] = cfg_my_cc[1]; g_ol_my_cc[2] = 0; return; }
+    cc_copy(g_ol_my_cc, src);
+}
 
 void net_reserve_mem(void) {
     SceSize free_b = sceKernelMaxFreeMemSize();
@@ -141,6 +160,16 @@ static void load_net_ini(void) {
         else if (!memcmp(p, "relay_ip", 9)) { u32 rip = parse_ip(eq); if (rip) cfg_relay_ip = rip; }
         else if (!memcmp(p, "relay_port", 11)) { int rp = parse_int_s(eq); if (rp > 0 && rp < 65535) cfg_relay_port = (u16)rp; }
         else if (!memcmp(p, "player_name", 12)) { strncpy(g_ol_player_name, eq, 12); g_ol_player_name[12] = 0; }
+        else if (!memcmp(p, "country", 8)) {
+            u8 c0 = (u8)eq[0], c1 = (u8)eq[1];
+            if (c0 >= 'a' && c0 <= 'z') c0 -= 32;
+            if (c1 >= 'a' && c1 <= 'z') c1 -= 32;
+            u8 tmp[2] = { c0, c1 };
+            if (cc_valid(tmp)) {
+                cfg_my_cc[0] = (char)c0; cfg_my_cc[1] = (char)c1; cfg_my_cc[2] = 0;
+                g_ol_my_cc[0] = (char)c0; g_ol_my_cc[1] = (char)c1; g_ol_my_cc[2] = 0;
+            }
+        }
         p = eol;
     }
     fmt_relay_str();
@@ -162,6 +191,8 @@ static void save_net_ini(void) {
     }
     if (g_ol_player_name[0])
         len += mini_snprintf(buf + len, sizeof(buf) - len, "player_name = %s\r\n", g_ol_player_name);
+    if (cfg_my_cc[0])
+        len += mini_snprintf(buf + len, sizeof(buf) - len, "country = %s\r\n", cfg_my_cc);
     if (cfg_peer_ip) {
         const u8 *b = (const u8 *)&cfg_peer_ip;
         len += mini_snprintf(buf + len, sizeof(buf) - len, "peer_ip = %d.%d.%d.%d\r\n", b[0], b[1], b[2], b[3]);
@@ -205,11 +236,19 @@ static void ol_send_sig(u8 op, u8 arg1, u16 arg2, const void *extra, int extra_l
     ol_send_raw(sock, cfg_relay_ip, hs(cfg_relay_port), pkt, 8 + (extra ? extra_len : 0));
 }
 
+static void ol_reset_peer_stats(void) {
+    g_ol_peer_rtt_ms = -1; g_ol_peer_jit_ms = 0;
+    g_ol_peer_cc[0] = '-'; g_ol_peer_cc[1] = '-'; g_ol_peer_cc[2] = 0;
+    ol_last_ping_us = 0;
+}
+
 void net_set_lan(void) {
     if (g_ol_mode && sock >= 0 && g_ol_code) ol_send_sig(OP_LEAVE, 0, g_ol_code, 0, 0);
     int was_ol = g_ol_mode;
     g_ol_mode = 0; g_ol_state = OL_IDLE; g_ol_err = OL_ERR_NONE;
     g_ol_code = 0; g_ol_p2p = 0; ol_p2p_ip = 0; ol_p2p_port = 0; ol_role = 0;
+    g_ol_srv_rtt_ms = -1;
+    ol_reset_peer_stats();
     if (was_ol && sock >= 0) ol_need_reopen = 1;
 }
 
@@ -219,6 +258,7 @@ void net_online_browse(void) {
     g_ol_mode = 1; g_ol_err = OL_ERR_NONE; g_ol_code = 0; g_ol_p2p = 0;
     ol_p2p_ip = 0; ol_p2p_port = 0; ol_role = 0; g_ol_room_n = 0;
     g_net_peer_ip = 0; peer_seen = 0;
+    ol_reset_peer_stats();
     if (!cfg_relay_ip) { g_ol_state = OL_ERROR; g_ol_err = OL_ERR_NO_SERVER; return; }
     g_ol_state = OL_LISTING;
     ol_state_t0_us = sceKernelGetSystemTimeLow();
@@ -233,6 +273,7 @@ void net_online_create(int is_public) {
     g_ol_err = OL_ERR_NONE; g_ol_code = 0; g_ol_p2p = 0;
     ol_p2p_ip = 0; ol_p2p_port = 0;
     g_net_peer_ip = 0; peer_seen = 0;
+    ol_reset_peer_stats();
     if (!cfg_relay_ip) { g_ol_state = OL_ERROR; g_ol_err = OL_ERR_NO_SERVER; return; }
     g_ol_state = OL_CREATING;
     ol_state_t0_us = sceKernelGetSystemTimeLow();
@@ -247,6 +288,7 @@ void net_online_join(u16 code) {
     g_ol_err = OL_ERR_NONE; g_ol_code = code; g_ol_p2p = 0;
     ol_p2p_ip = 0; ol_p2p_port = 0;
     g_net_peer_ip = 0; peer_seen = 0;
+    ol_reset_peer_stats();
     if (!cfg_relay_ip) { g_ol_state = OL_ERROR; g_ol_err = OL_ERR_NO_SERVER; return; }
     g_ol_state = OL_JOINING;
     ol_state_t0_us = sceKernelGetSystemTimeLow();
@@ -259,6 +301,7 @@ void net_online_leave(void) {
     g_ol_state = OL_IDLE; g_ol_err = OL_ERR_NONE; g_ol_code = 0;
     g_ol_p2p = 0; ol_p2p_ip = 0; ol_p2p_port = 0; ol_role = 0;
     g_net_peer_ip = 0; peer_seen = 0;
+    ol_reset_peer_stats();
 }
 
 static void ol_handle_sig(const u8 *d, int n, u32 from_ip, u16 from_port_be) {
@@ -272,24 +315,61 @@ static void ol_handle_sig(const u8 *d, int n, u32 from_ip, u16 from_port_be) {
         }
         return;
     }
+    if (op == OP_PING && n >= 12 && g_ol_state == OL_PAIRED && (from_ip == cfg_relay_ip || from_ip == ol_p2p_ip)) {
+        u8 pong[12];
+        memcpy(pong, d, 12);
+        pong[4] = OP_PONG;
+        ol_send_raw(sock, from_ip, from_port_be, pong, 12);
+        return;
+    }
+    if (op == OP_PONG && n >= 12 && g_ol_state == OL_PAIRED && (from_ip == cfg_relay_ip || from_ip == ol_p2p_ip)) {
+        u32 ts = 0; memcpy(&ts, d + 8, 4);
+        u32 diff_us = sceKernelGetSystemTimeLow() - ts;
+        if (diff_us <= 2000000u) {
+            int rtt = (int)(diff_us / 1000u);
+            if (g_ol_peer_rtt_ms < 0) {
+                g_ol_peer_rtt_ms = rtt;
+                g_ol_peer_jit_ms = 0;
+            } else {
+                int j = rtt - g_ol_peer_rtt_ms; if (j < 0) j = -j;
+                g_ol_peer_rtt_ms = (g_ol_peer_rtt_ms * 3 + rtt) / 4;
+                g_ol_peer_jit_ms = (g_ol_peer_jit_ms * 3 + j) / 4;
+            }
+        }
+        return;
+    }
     if (from_ip != cfg_relay_ip) return;
+    if (op == OP_SRV_PING && n >= 12) {
+        cc_set_mine(d + 6);
+        u32 ts = 0; memcpy(&ts, d + 8, 4);
+        u32 diff_us = sceKernelGetSystemTimeLow() - ts;
+        if (diff_us <= 2000000u) {
+            int rtt = (int)(diff_us / 1000u);
+            g_ol_srv_rtt_ms = g_ol_srv_rtt_ms < 0 ? rtt : (g_ol_srv_rtt_ms * 3 + rtt) / 4;
+        }
+        return;
+    }
     if (op == OP_CREATED && g_ol_state == OL_CREATING) {
         if (a1 == 0 && a2 >= 1000) {
             g_ol_code = a2; g_ol_state = OL_WAITING; g_ol_err = OL_ERR_NONE;
             ol_last_tx_us = sceKernelGetSystemTimeLow();
-            logf("online: sala %04d creada (%s)", (int)a2, ol_want_public ? "publica" : "privada");
+            if (n >= 14) cc_set_mine(d + 12);
+            logf("online: sala %04d creada [%s] (%s)", (int)a2, g_ol_my_cc, ol_want_public ? "publica" : "privada");
         } else {
             g_ol_state = OL_ERROR; g_ol_err = OL_ERR_TIMEOUT;
         }
     } else if (op == OP_LIST_R && g_ol_state == OL_LISTING) {
+        cc_set_mine(d + 6);
         int cnt = a1; if (cnt > RBMO_MAX_ROOMS) cnt = RBMO_MAX_ROOMS;
         int valid = 0;
-        for (int i = 0; i < cnt && 8 + (i + 1) * 16 <= n; i++) {
-            const u8 *e = d + 8 + i * 16;
+        for (int i = 0; i < cnt && 8 + (i + 1) * 18 <= n; i++) {
+            const u8 *e = d + 8 + i * 18;
             g_ol_rooms[valid].code  = (u16)(e[0] | ((u16)e[1] << 8));
             g_ol_rooms[valid].age_s = (u16)(e[2] | ((u16)e[3] << 8));
             memcpy(g_ol_rooms[valid].name, e + 4, 12);
             g_ol_rooms[valid].name[12] = 0;
+            g_ol_rooms[valid].cc[0] = '-'; g_ol_rooms[valid].cc[1] = '-'; g_ol_rooms[valid].cc[2] = 0;
+            cc_copy(g_ol_rooms[valid].cc, e + 16);
             valid++;
         }
         g_ol_room_n = valid;
@@ -297,11 +377,14 @@ static void ol_handle_sig(const u8 *d, int n, u32 from_ip, u16 from_port_be) {
         g_ol_code = a2;
         memcpy(&ol_p2p_ip, d + 8, 4);
         memcpy(&ol_p2p_port, d + 12, 2);
+        if (n >= 16) cc_copy(g_ol_peer_cc, d + 14);
+        if (n >= 18) cc_set_mine(d + 16);
         g_ol_state = OL_PAIRED; g_ol_err = OL_ERR_NONE;
         g_net_peer_ip = cfg_relay_ip;
         peer_seen = sceKernelGetSystemTimeLow();
         ol_punch_left = 6;
-        logf("online: emparejado en sala %04d (relay %s)", (int)a2, g_ol_server_str);
+        ol_last_ping_us = 0;
+        logf("online: emparejado en sala %04d [%s <-> %s] (relay %s)", (int)a2, g_ol_my_cc, g_ol_peer_cc, g_ol_server_str);
     } else if (op == OP_ERROR && (g_ol_state == OL_JOINING || g_ol_state == OL_CREATING)) {
         g_ol_state = OL_ERROR;
         g_ol_err = a1 ? a1 : OL_ERR_NOT_FOUND;
@@ -337,10 +420,18 @@ void net_online_poll(void) {
             ol_send_sig(OP_KEEP, 0, g_ol_code, 0, 0);
             ol_last_tx_us = now;
         }
+        if (!ol_last_ping_us || now - ol_last_ping_us > 2500000u) {
+            ol_send_sig(OP_SRV_PING, 0, 0, &now, 4);
+            ol_last_ping_us = now;
+        }
     } else if (g_ol_state == OL_LISTING) {
         if (!ol_last_tx_us || now - ol_last_tx_us > 2000000u) {
             ol_send_sig(OP_LIST, 0, PLUGIN_VERSION, 0, 0);
             ol_last_tx_us = now;
+        }
+        if (!ol_last_ping_us || now - ol_last_ping_us > 2500000u) {
+            ol_send_sig(OP_SRV_PING, 0, 0, &now, 4);
+            ol_last_ping_us = now;
         }
     } else if (g_ol_state == OL_JOINING) {
         if (!ol_last_tx_us || now - ol_last_tx_us > 700000u) {
@@ -348,13 +439,26 @@ void net_online_poll(void) {
             ol_last_tx_us = now;
         }
         if (now - ol_state_t0_us > 5500000u) { g_ol_state = OL_ERROR; g_ol_err = OL_ERR_TIMEOUT; }
-    } else if (g_ol_state == OL_PAIRED && ol_punch_left > 0 && ol_p2p_ip && ol_p2p_port && ol_p2p_ip != cfg_relay_ip) {
-        if (!ol_last_tx_us || now - ol_last_tx_us > 250000u) {
-            u8 pkt[8]; u32 mag = RBMO_MAGIC;
-            memcpy(pkt, &mag, 4); pkt[4] = OP_PUNCH; pkt[5] = ol_role;
-            pkt[6] = (u8)(g_ol_code & 0xFF); pkt[7] = (u8)(g_ol_code >> 8);
-            ol_send_raw(sock, ol_p2p_ip, ol_p2p_port, pkt, 8);
-            ol_last_tx_us = now; ol_punch_left--;
+    } else if (g_ol_state == OL_PAIRED) {
+        if (ol_punch_left > 0 && ol_p2p_ip && ol_p2p_port && ol_p2p_ip != cfg_relay_ip) {
+            if (!ol_last_tx_us || now - ol_last_tx_us > 250000u) {
+                u8 pkt[8]; u32 mag = RBMO_MAGIC;
+                memcpy(pkt, &mag, 4); pkt[4] = OP_PUNCH; pkt[5] = ol_role;
+                pkt[6] = (u8)(g_ol_code & 0xFF); pkt[7] = (u8)(g_ol_code >> 8);
+                ol_send_raw(sock, ol_p2p_ip, ol_p2p_port, pkt, 8);
+                ol_last_tx_us = now; ol_punch_left--;
+            }
+        }
+        if (!ol_last_ping_us || now - ol_last_ping_us > 1200000u) {
+            u8 ping[12]; u32 mag = RBMO_MAGIC;
+            memcpy(ping, &mag, 4); ping[4] = OP_PING; ping[5] = 0;
+            ping[6] = (u8)(g_ol_code & 0xFF); ping[7] = (u8)(g_ol_code >> 8);
+            memcpy(ping + 8, &now, 4);
+            if (g_ol_p2p && ol_p2p_ip && ol_p2p_port)
+                ol_send_raw(sock, ol_p2p_ip, ol_p2p_port, ping, 12);
+            else
+                ol_send_raw(sock, cfg_relay_ip, hs(cfg_relay_port), ping, 12);
+            ol_last_ping_us = now;
         }
     }
 }

@@ -12,28 +12,36 @@ Ports:
 
 Protocol (signaling packets start with 4-byte ASCII magic b"RBMO"):
   Client -> Server:
-    OP_CREATE (1)   : <4sBBH12s  magic, op=1, flags(bit0=public), ver, name[12]
-    OP_LIST   (3)   : <4sBBH     magic, op=3, 0, ver
-    OP_JOIN   (5)   : <4sBBH     magic, op=5, 0, code_u16
-    OP_KEEP   (7)   : <4sBBH     magic, op=7, 0, code_u16
-    OP_LEAVE  (8)   : <4sBBH     magic, op=8, 0, code_u16
-    OP_XPAIR  (9)   : <4sBBH     magic, op=9, role(1=host,2=guest), code_u16  (on port 19734)
+    OP_CREATE   (1)  : <4sBBH12s  magic, op=1, flags(bit0=public), ver, name[12]
+    OP_LIST     (3)  : <4sBBH     magic, op=3, 0, ver
+    OP_JOIN     (5)  : <4sBBH     magic, op=5, 0, code_u16
+    OP_KEEP     (7)  : <4sBBH     magic, op=7, 0, code_u16
+    OP_LEAVE    (8)  : <4sBBH     magic, op=8, 0, code_u16
+    OP_XPAIR    (9)  : <4sBBH     magic, op=9, role(1=host,2=guest), code_u16  (on port 19734)
+    OP_PING     (12) : <4sBBHI    magic, op=12, 0, code_u16, ts_ms (forwarded raw to peer)
+    OP_PONG     (13) : <4sBBHI    magic, op=13, 0, code_u16, ts_ms (forwarded raw to peer)
+    OP_SRV_PING (14) : <4sBBHI    magic, op=14, 0, 0, ts_ms (echoed by server with client cc)
 
   Server -> Client:
-    OP_CREATED (2)  : <4sBBHI    magic, op=2, status(0=ok), code_u16, room_id
-    OP_LIST_R  (4)  : <4sBBH     magic, op=4, count(0..8), 0 + count * <HH12s (code, age_s, name)
-    OP_PAIRED  (6)  : <4sBBH4sH  magic, op=6, role(1=host,2=guest), code_u16, peer_ip4, peer_port_be
-    OP_ERROR   (10) : <4sBBH     magic, op=10, err_code(1=not_found,2=full,3=ver), code_u16
+    OP_CREATED  (2)  : <4sBBHI2s      magic, op=2, status(0=ok), code_u16, room_id, host_cc[2]
+    OP_LIST_R   (4)  : <4sBB2s        magic, op=4, count(0..8), my_cc[2] + count * <HH12s2s (code, age_s, name, cc)
+    OP_PAIRED   (6)  : <4sBBH4sH2s2s  magic, op=6, role(1=host,2=guest), code_u16, peer_ip4, peer_port_be, peer_cc[2], my_cc[2]
+    OP_ERROR    (10) : <4sBBH         magic, op=10, err_code(1=not_found,2=full,3=ver), code_u16
+    OP_SRV_PING (14) : <4sBB2sI       magic, op=14, 0, my_cc[2], ts_ms
 
-  Any non-RBMO UDP datagram received from a paired client is forwarded RAW to its peer!
+  Any non-RBMO UDP datagram (and OP_PING/OP_PONG) received from a paired client is forwarded RAW to its peer!
 """
 
 import argparse
+import ipaddress
+import json
 import random
 import select
 import socket
 import struct
+import threading
 import time
+import urllib.request
 
 MAGIC = b"RBMO"
 
@@ -47,6 +55,10 @@ OP_KEEP = 7
 OP_LEAVE = 8
 OP_XPAIR = 9
 OP_ERROR = 10
+OP_PUNCH = 11
+OP_PING = 12
+OP_PONG = 13
+OP_SRV_PING = 14
 
 ERR_NOT_FOUND = 1
 ERR_FULL = 2
@@ -55,6 +67,67 @@ ERR_VERSION = 3
 ROOM_TTL_WAIT = 25.0     # seconds without keepalive while waiting for guest
 ROOM_TTL_ACTIVE = 60.0   # seconds without traffic while paired/playing
 XFER_TTL = 120.0
+GEO_TTL = 86400.0        # cache GeoIP country codes for 24 hours
+MAX_ROOMS_PER_IP = 8
+
+
+class GeoResolver:
+    """Non-blocking background IP -> 2-letter ISO country code resolver with 24h cache."""
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._cache = {}       # ip -> (cc_bytes, expiry_monotonic)
+        self._inflight = set()
+
+    @staticmethod
+    def _is_public_ip(ip: str) -> bool:
+        try:
+            addr = ipaddress.ip_address(ip)
+            return not (addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_reserved or addr.is_multicast)
+        except ValueError:
+            return False
+
+    @staticmethod
+    def _fetch_cc(ip: str) -> bytes:
+        # Primary: ip-api.com (fast, no key, 45 req/min); Fallback: ipwho.is
+        urls = (
+            (f"http://ip-api.com/json/{ip}?fields=status,countryCode", "countryCode"),
+            (f"https://ipwho.is/{ip}", "country_code"),
+        )
+        for url, key in urls:
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "UnpluggedDeluxe-Relay/1.0"})
+                with urllib.request.urlopen(req, timeout=2.5) as resp:
+                    obj = json.loads(resp.read(4096).decode("utf-8", "ignore"))
+                cc = str(obj.get(key, "")).strip().upper()
+                if len(cc) == 2 and cc.isascii() and cc.isalpha():
+                    return cc.encode("ascii")
+            except Exception:
+                continue
+        return b"--"
+
+    def _worker(self, ip: str):
+        cc = self._fetch_cc(ip)
+        ttl = GEO_TTL if cc != b"--" else 300.0
+        exp = time.monotonic() + ttl
+        with self._lock:
+            self._cache[ip] = (cc, exp)
+            self._inflight.discard(ip)
+        if cc != b"--":
+            print(f"[rbu_relay] GeoIP {ip} -> {cc.decode('ascii')}", flush=True)
+
+    def get(self, ip: str) -> bytes:
+        if not self._is_public_ip(ip):
+            return b"--"
+        now = time.monotonic()
+        with self._lock:
+            ent = self._cache.get(ip)
+            if ent and now < ent[1]:
+                return ent[0]
+            if ip not in self._inflight and len(self._inflight) < 16:
+                self._inflight.add(ip)
+                t = threading.Thread(target=self._worker, args=(ip,), daemon=True)
+                t.start()
+            return ent[0] if ent else b"--"
 
 
 class Room:
@@ -92,6 +165,7 @@ class RelayServer:
         self.xsock.bind((host, xport))
         self.xsock.setblocking(False)
 
+        self.geo = GeoResolver()
         self.rooms = {}          # code -> Room
         self.addr_room = {}      # addr -> code
         self.xrooms = {}         # code -> {"host": addr, "guest": addr, "last": float}
@@ -128,8 +202,10 @@ class RelayServer:
     def _send_paired(self, r: Room):
         hip = socket.inet_aton(r.host[0])
         gip = socket.inet_aton(r.guest[0])
-        p_host = struct.pack("<4sBBH", MAGIC, OP_PAIRED, 1, r.code) + gip + struct.pack("!H", r.guest[1])
-        p_guest = struct.pack("<4sBBH", MAGIC, OP_PAIRED, 2, r.code) + hip + struct.pack("!H", r.host[1])
+        hcc = self.geo.get(r.host[0])
+        gcc = self.geo.get(r.guest[0])
+        p_host = struct.pack("<4sBBH", MAGIC, OP_PAIRED, 1, r.code) + gip + struct.pack("!H", r.guest[1]) + gcc + hcc
+        p_guest = struct.pack("<4sBBH", MAGIC, OP_PAIRED, 2, r.code) + hip + struct.pack("!H", r.host[1]) + hcc + gcc
         try:
             self.sock.sendto(p_host, r.host)
             self.sock.sendto(p_guest, r.guest)
@@ -142,8 +218,33 @@ class RelayServer:
             arg1 = data[5]
             arg2 = struct.unpack_from("<H", data, 6)[0]
 
+            if op == OP_PING or op == OP_PONG:
+                code = self.addr_room.get(addr)
+                if code is not None:
+                    r = self.rooms.get(code)
+                    if r and r.guest:
+                        r.last_seen = now
+                        peer = r.guest if addr == r.host else r.host
+                        try:
+                            self.sock.sendto(data, peer)
+                        except OSError:
+                            pass
+                return
+
+            if op == OP_SRV_PING and len(data) >= 12:
+                my_cc = self.geo.get(addr[0])
+                ts = struct.unpack_from("<I", data, 8)[0]
+                try:
+                    self.sock.sendto(struct.pack("<4sBB2sI", MAGIC, OP_SRV_PING, 0, my_cc, ts), addr)
+                except OSError:
+                    pass
+                return
+
             if op == OP_CREATE:
                 self._remove_addr(addr)
+                same_ip = sum(1 for rm in self.rooms.values() if rm.host[0] == addr[0] and rm.guest is None)
+                if same_ip >= MAX_ROOMS_PER_IP:
+                    return
                 public = (arg1 & 1) != 0
                 ver = arg2
                 raw_name = data[8:20] if len(data) >= 20 else b"ROCK BAND"
@@ -155,29 +256,33 @@ class RelayServer:
                 r = Room(code, rid, addr, raw_name, public, ver, now)
                 self.rooms[code] = r
                 self.addr_room[addr] = code
-                resp = struct.pack("<4sBBHI", MAGIC, OP_CREATED, 0, code, rid)
+                hcc = self.geo.get(addr[0])
+                resp = struct.pack("<4sBBHI2s", MAGIC, OP_CREATED, 0, code, rid, hcc)
                 self.sock.sendto(resp, addr)
                 nm = raw_name.split(b"\x00", 1)[0].decode("utf-8", "replace")
-                print(f"[rbu_relay] Room {code} created by {addr} ({'public' if public else 'private'}, '{nm}')", flush=True)
+                print(f"[rbu_relay] Room {code} created by {addr} [{hcc.decode('ascii')}] ({'public' if public else 'private'}, '{nm}')", flush=True)
                 return
 
             if op == OP_LIST:
                 ver = arg2
+                my_cc = self.geo.get(addr[0])
                 open_rooms = [
                     r for r in self.rooms.values()
                     if r.public and r.guest is None and (ver == 0 or r.ver == ver)
                 ]
                 open_rooms.sort(key=lambda r: r.created, reverse=True)
                 open_rooms = open_rooms[:8]
-                out = bytearray(struct.pack("<4sBBH", MAGIC, OP_LIST_R, len(open_rooms), 0))
+                out = bytearray(struct.pack("<4sBB2s", MAGIC, OP_LIST_R, len(open_rooms), my_cc))
                 for r in open_rooms:
                     age = max(0, min(65535, int(now - r.created)))
-                    out += struct.pack("<HH12s", r.code, age, r.name)
+                    rcc = self.geo.get(r.host[0])
+                    out += struct.pack("<HH12s2s", r.code, age, r.name, rcc)
                 self.sock.sendto(bytes(out), addr)
                 return
 
             if op == OP_JOIN:
                 code = arg2
+                self.geo.get(addr[0])
                 r = self.rooms.get(code)
                 if not r:
                     self.sock.sendto(struct.pack("<4sBBH", MAGIC, OP_ERROR, ERR_NOT_FOUND, code), addr)
